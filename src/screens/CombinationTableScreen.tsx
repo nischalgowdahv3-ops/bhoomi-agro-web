@@ -18,6 +18,13 @@ import {
   type PestDisease,
 } from '../types/models';
 import { ConfirmDialog, EmptyStateCard, ModalSheet, PageHeader } from '../components/ui/CommonUI';
+import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import {
+  SUGGESTED_AGRO_PRODUCTS,
+  SUGGESTED_COMPOSITIONS,
+  SUGGESTED_CROPS,
+  SUGGESTED_PESTS_DISEASES,
+} from '../data/agroSuggestions';
 
 const DEFAULT_ROWS = ['Row A', 'Row B', 'Row C', 'Row D'];
 const DEFAULT_COLS = Array.from({ length: 15 }, (_, i) => `Col ${i + 1}`);
@@ -72,6 +79,52 @@ export const CombinationTableScreen: React.FC = () => {
   const [printTable, setPrintTable] = useState<CombinationTableRecord | null>(null);
   const [printStyle, setPrintStyle] = useState<'a4' | 'thermal-58' | 'thermal-80'>('a4');
   const [includeEmptyRows, setIncludeEmptyRows] = useState(false);
+
+  const cropInputSuggestions = useMemo<SuggestionOption[]>(
+    () => SUGGESTED_CROPS.map((value) => ({ value })),
+    []
+  );
+
+  const diseaseInputSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = pests.map((p) => p.name).filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_PESTS_DISEASES])).map((value) => ({ value }));
+  }, [pests]);
+
+  const cellChemicalSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const p of products) {
+      opts.push({
+        value: p.dosage ? `${p.tradeName} (${p.dosage})` : p.tradeName,
+        label: p.tradeName,
+        subtitle: [p.chemicalComposition, p.dosage].filter(Boolean).join(' · '),
+        badge: 'In Shop',
+      });
+    }
+    for (const sp of SUGGESTED_AGRO_PRODUCTS) {
+      opts.push({
+        value: `${sp.tradeName} (${sp.dosage})`,
+        label: sp.tradeName,
+        subtitle: `${sp.chemicalComposition} · ${sp.dosage}`,
+        badge: sp.category,
+      });
+    }
+    for (const comp of SUGGESTED_COMPOSITIONS) {
+      opts.push({ value: comp, badge: 'Chemical' });
+    }
+    return opts;
+  }, [products]);
+
+  const savedSearchSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const t of combinationTables) {
+      opts.push({ value: t.cropName, subtitle: t.diseaseName, badge: 'Crop' });
+      opts.push({ value: t.diseaseName, subtitle: t.cropName, badge: 'Disease' });
+    }
+    for (const p of products) {
+      opts.push({ value: p.tradeName, badge: 'Product' });
+    }
+    return opts;
+  }, [combinationTables, products]);
 
   const loadTableIntoBuilder = (cropId: string, cropName: string, diseaseName: string) => {
     const existing = combinationTables.find(
@@ -318,12 +371,12 @@ export const CombinationTableScreen: React.FC = () => {
               </div>
 
               <form onSubmit={handleQuickAddCrop} className="flex gap-2">
-                <input
-                  type="text"
+                <SuggestionInput
+                  className="flex-1"
                   value={newCropName}
-                  onChange={(e) => setNewCropName(e.target.value)}
+                  onChange={setNewCropName}
+                  suggestions={cropInputSuggestions}
                   placeholder="Add new crop (e.g. Paddy, Sugarcane, Tomato)..."
-                  className="flex-1 min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
                 />
                 <button
                   type="submit"
@@ -371,12 +424,12 @@ export const CombinationTableScreen: React.FC = () => {
               </div>
 
               <form onSubmit={handleQuickAddDisease} className="flex gap-2">
-                <input
-                  type="text"
+                <SuggestionInput
+                  className="flex-1"
                   value={newDiseaseName}
-                  onChange={(e) => setNewDiseaseName(e.target.value)}
+                  onChange={setNewDiseaseName}
+                  suggestions={diseaseInputSuggestions}
                   placeholder="Enter disease or pest (e.g. Blast, Stem Borer, Wilt)..."
-                  className="flex-1 min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
                 />
                 <button
                   type="submit"
@@ -523,16 +576,16 @@ export const CombinationTableScreen: React.FC = () => {
       {topTab === 'saved' && (
         <div className="space-y-4">
           <div className="space-y-2.5">
-            <div className="relative">
-              <Search className="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={savedSearch}
-                onChange={(e) => setSavedSearch(e.target.value)}
-                placeholder="Search saved crop, disease, or chemical..."
-                className="w-full min-h-[46px] pl-10 pr-4 rounded-2xl app-surface border app-border text-sm"
-              />
-            </div>
+            <SuggestionInput
+              value={savedSearch}
+              onChange={setSavedSearch}
+              suggestions={savedSearchSuggestions}
+              showOnFocusEmpty={false}
+              clearable
+              leftIcon={<Search className="w-4 h-4 app-text-muted" />}
+              placeholder="Search saved crop, disease, or chemical..."
+              inputClassName="w-full min-h-[46px] pr-4 rounded-2xl app-surface border app-border text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+            />
 
             {savedCropChips.length > 1 && (
               <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
@@ -694,16 +747,17 @@ export const CombinationTableScreen: React.FC = () => {
         subtitle="Enter chemical/product or pick from shop inventory"
       >
         <div className="space-y-3">
-          <input
-            type="text"
+          <SuggestionInput
             autoFocus
+            multiSeparator="+"
             value={cellDraft}
-            onChange={(e) => setCellDraft(e.target.value)}
+            onChange={setCellDraft}
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleSaveCell();
             }}
-            placeholder="Type product name & dosage..."
-            className="w-full min-h-[48px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
+            suggestions={cellChemicalSuggestions}
+            placeholder="Type product or chemical & dosage..."
+            inputClassName="w-full min-h-[48px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
           />
 
           {productSuggestions.length > 0 && (

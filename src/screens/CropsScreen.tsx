@@ -3,6 +3,8 @@ import { Edit2, Leaf, Plus, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { createId, CROP_SEASONS, type Crop, type CropSeason } from '../types/models';
 import { ConfirmDialog, EmptyStateCard, ModalSheet, PageHeader } from '../components/ui/CommonUI';
+import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import { SUGGESTED_CROPS } from '../data/agroSuggestions';
 
 const emptyCrop = () => ({
   name: '',
@@ -18,6 +20,10 @@ const emptyCrop = () => ({
 
 export const CropsScreen: React.FC = () => {
   const { crops, saveCrop, removeCrop, navigate } = useApp();
+  const cropNameSuggestions = useMemo<SuggestionOption[]>(
+    () => SUGGESTED_CROPS.map((value) => ({ value })),
+    []
+  );
   const [search, setSearch] = useState('');
   const [seasonFilter, setSeasonFilter] = useState<'All' | CropSeason>('All');
   const [modalOpen, setModalOpen] = useState(false);
@@ -205,13 +211,12 @@ export const CropsScreen: React.FC = () => {
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Crop Name *</label>
-              <input
-                type="text"
+              <SuggestionInput
                 required
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(val) => setForm({ ...form, name: val })}
+                suggestions={cropNameSuggestions}
                 placeholder="e.g. Paddy, Sugarcane"
-                className="w-full min-h-[46px] px-3 rounded-xl app-surface-variant border app-border text-sm"
               />
             </div>
             <div>

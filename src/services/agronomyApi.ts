@@ -4,17 +4,33 @@ import type {
   QrLookupResult,
 } from '../types/models';
 
+async function parseApiResponse<T>(resp: Response, fallbackMsg: string): Promise<T> {
+  const text = await resp.text();
+  let data: Record<string, unknown> = {};
+  try {
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    if (!resp.ok) {
+      throw new Error(
+        resp.status === 502 || resp.status === 503 || resp.status === 504
+          ? 'Server is waking up or busy. Please wait 5 seconds and try again.'
+          : fallbackMsg
+      );
+    }
+  }
+  if (!resp.ok) {
+    throw new Error(typeof data.error === 'string' && data.error ? data.error : fallbackMsg);
+  }
+  return data as T;
+}
+
 export async function searchAgronomyOnline(query: string): Promise<OnlineAgronomyResult> {
   const resp = await fetch('/api/agronomy/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query }),
   });
-  const data = await resp.json();
-  if (!resp.ok) {
-    throw new Error(data.error || 'Online agronomy search failed.');
-  }
-  return data as OnlineAgronomyResult;
+  return parseApiResponse<OnlineAgronomyResult>(resp, 'Online agronomy search failed.');
 }
 
 export async function diagnoseCropPhoto(
@@ -27,11 +43,7 @@ export async function diagnoseCropPhoto(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ imageBase64, mimeType, cropHint }),
   });
-  const data = await resp.json();
-  if (!resp.ok) {
-    throw new Error(data.error || 'Crop photo analysis failed.');
-  }
-  return data as CropDiagnosisResult;
+  return parseApiResponse<CropDiagnosisResult>(resp, 'Crop photo analysis failed.');
 }
 
 export async function lookupQrProduct(rawPayload: string): Promise<QrLookupResult> {
@@ -40,9 +52,8 @@ export async function lookupQrProduct(rawPayload: string): Promise<QrLookupResul
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rawPayload }),
   });
-  const data = await resp.json();
-  if (!resp.ok) {
-    throw new Error(data.error || 'Could not extract product data from scanned QR code.');
-  }
-  return data as QrLookupResult;
+  return parseApiResponse<QrLookupResult>(
+    resp,
+    'Could not extract product data from scanned QR code.'
+  );
 }

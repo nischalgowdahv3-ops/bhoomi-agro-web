@@ -2,9 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { Edit2, Package, Plus, QrCode, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  AUTOCOMPLETE_COMPANIES,
-  AUTOCOMPLETE_COMPOSITIONS,
-  AUTOCOMPLETE_DOSAGES,
   createId,
   formatCurrency,
   getExpiryStatus,
@@ -19,6 +16,15 @@ import {
   PageHeader,
   ProductQrLabelModal,
 } from '../components/ui/CommonUI';
+import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import {
+  SUGGESTED_AGRO_PRODUCTS,
+  SUGGESTED_COMPANIES,
+  SUGGESTED_COMPOSITIONS,
+  SUGGESTED_DOSAGES_ACRE,
+  SUGGESTED_DOSAGES_LITRE,
+  type SuggestedAgroProduct,
+} from '../data/agroSuggestions';
 
 const emptyForm = () => ({
   tradeName: '',
@@ -65,6 +71,75 @@ export const ProductsScreen: React.FC = () => {
       );
     });
   }, [products, search, selectedCategory, alertFilter, shopProfile]);
+
+  const searchSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const p of products) {
+      opts.push({
+        value: p.tradeName,
+        subtitle: [p.company, p.chemicalComposition].filter(Boolean).join(' · '),
+        badge: 'In Shop',
+      });
+    }
+    for (const sp of SUGGESTED_AGRO_PRODUCTS) {
+      opts.push({
+        value: sp.tradeName,
+        subtitle: `${sp.company} · ${sp.chemicalComposition}`,
+        badge: sp.category,
+      });
+    }
+    for (const c of SUGGESTED_COMPOSITIONS) {
+      opts.push({ value: c, badge: 'Chemical' });
+    }
+    for (const comp of SUGGESTED_COMPANIES) {
+      opts.push({ value: comp, badge: 'Company' });
+    }
+    return opts;
+  }, [products]);
+
+  const tradeNameSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const p of products) {
+      opts.push({
+        value: p.tradeName,
+        subtitle: [p.company, p.chemicalComposition].filter(Boolean).join(' · '),
+        badge: 'Saved',
+        meta: {
+          tradeName: p.tradeName,
+          company: p.company,
+          category: p.category,
+          chemicalComposition: p.chemicalComposition,
+          dosage: p.dosage,
+        } satisfies SuggestedAgroProduct,
+      });
+    }
+    for (const sp of SUGGESTED_AGRO_PRODUCTS) {
+      opts.push({
+        value: sp.tradeName,
+        subtitle: `${sp.company} · ${sp.chemicalComposition}`,
+        badge: sp.category,
+        meta: sp,
+      });
+    }
+    return opts;
+  }, [products]);
+
+  const companySuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = products.map((p) => p.company).filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_COMPANIES])).map((value) => ({ value }));
+  }, [products]);
+
+  const compositionSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = products.map((p) => p.chemicalComposition).filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_COMPOSITIONS])).map((value) => ({ value }));
+  }, [products]);
+
+  const dosageSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = products.map((p) => p.dosage).filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_DOSAGES_LITRE, ...SUGGESTED_DOSAGES_ACRE])).map(
+      (value) => ({ value })
+    );
+  }, [products]);
 
   const openAdd = () => {
     setEditing(null);
@@ -131,16 +206,16 @@ export const ProductsScreen: React.FC = () => {
 
       {/* Search + Alert filter */}
       <div className="space-y-2.5">
-        <div className="relative">
-          <Search className="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search trade name, company, composition, barcode..."
-            className="w-full min-h-[46px] pl-10 pr-4 rounded-2xl app-surface border app-border text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
-          />
-        </div>
+        <SuggestionInput
+          value={search}
+          onChange={setSearch}
+          suggestions={searchSuggestions}
+          showOnFocusEmpty={false}
+          clearable
+          leftIcon={<Search className="w-4 h-4 app-text-muted" />}
+          placeholder="Search trade name, company, composition, barcode..."
+          inputClassName="w-full min-h-[46px] pr-4 rounded-2xl app-surface border app-border text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+        />
 
         {/* 8 Category Filter Chips */}
         <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
@@ -317,32 +392,37 @@ export const ProductsScreen: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label className="block text-xs font-semibold app-text-muted mb-1">Trade Name *</label>
-            <input
-              type="text"
+            <SuggestionInput
               required
               value={form.tradeName}
-              onChange={(e) => setForm({ ...form, tradeName: e.target.value })}
+              onChange={(val) => setForm({ ...form, tradeName: val })}
+              onSelectOption={(opt) => {
+                const meta = opt.meta as SuggestedAgroProduct | undefined;
+                if (meta) {
+                  setForm((prev) => ({
+                    ...prev,
+                    tradeName: meta.tradeName,
+                    company: prev.company.trim() || meta.company,
+                    category: meta.category || prev.category,
+                    chemicalComposition: prev.chemicalComposition.trim() || meta.chemicalComposition,
+                    dosage: prev.dosage.trim() || meta.dosage,
+                  }));
+                }
+              }}
+              suggestions={tradeNameSuggestions}
               placeholder="e.g. Amistar Top, Confidor, Coragen"
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Company</label>
-              <input
-                type="text"
-                list="prod-companies"
+              <SuggestionInput
                 value={form.company}
-                onChange={(e) => setForm({ ...form, company: e.target.value })}
+                onChange={(val) => setForm({ ...form, company: val })}
+                suggestions={companySuggestions}
                 placeholder="Syngenta, Bayer..."
-                className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
               />
-              <datalist id="prod-companies">
-                {AUTOCOMPLETE_COMPANIES.map((c) => (
-                  <option key={c} value={c} />
-                ))}
-              </datalist>
             </div>
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Category *</label>
@@ -362,37 +442,23 @@ export const ProductsScreen: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold app-text-muted mb-1">Chemical Composition</label>
-            <input
-              type="text"
-              list="prod-compositions"
+            <SuggestionInput
               value={form.chemicalComposition}
-              onChange={(e) => setForm({ ...form, chemicalComposition: e.target.value })}
+              onChange={(val) => setForm({ ...form, chemicalComposition: val })}
+              suggestions={compositionSuggestions}
               placeholder="e.g. Imidacloprid 17.8% SL"
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
             />
-            <datalist id="prod-compositions">
-              {AUTOCOMPLETE_COMPOSITIONS.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Dosage</label>
-              <input
-                type="text"
-                list="prod-dosages"
+              <SuggestionInput
                 value={form.dosage}
-                onChange={(e) => setForm({ ...form, dosage: e.target.value })}
+                onChange={(val) => setForm({ ...form, dosage: val })}
+                suggestions={dosageSuggestions}
                 placeholder="e.g. 1 ml/L"
-                className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
               />
-              <datalist id="prod-dosages">
-                {AUTOCOMPLETE_DOSAGES.map((d) => (
-                  <option key={d} value={d} />
-                ))}
-              </datalist>
             </div>
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Expiry Date</label>

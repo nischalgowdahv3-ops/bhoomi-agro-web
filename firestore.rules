@@ -47,13 +47,16 @@ service cloud.firestore {
     }
 
     function isValidShopMeta(data) {
-      return data.keys().size() <= 30
+      return data.keys().size() <= 35
         && optIdField(data, 'id')
         && optStr(data, 'ownerName', 160)
         && optStr(data, 'shopName', 200)
         && optStr(data, 'shopPhone', 50)
         && optStr(data, 'shopAddress', 600)
         && optStr(data, 'licenseInfo', 240)
+        && optStr(data, 'shopLogo', 350000)
+        && optStr(data, 'logoBase64', 350000)
+        && optStr(data, 'logoUrl', 350000)
         && optNum(data, 'lowStockThreshold')
         && optNum(data, 'expiryWarningDays')
         && optStr(data, 'theme', 60)

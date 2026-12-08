@@ -1,4 +1,4 @@
-export const BRAND_LOGO_URL = '/src/assets/images/bhoomi_agro_logo_1796721479654.jpg';
+export const BRAND_LOGO_URL = '/logo.jpg';
 
 export const PRODUCT_CATEGORIES = [
   'Insecticides',
@@ -329,6 +329,7 @@ export interface ShopProfile {
   shopPhone: string;
   shopAddress: string;
   licenseInfo: string;
+  shopLogo?: string;
   lowStockThreshold: number;
   expiryWarningDays: number;
   createdAtMillis: number;

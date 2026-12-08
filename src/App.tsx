@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -43,6 +43,11 @@ const AppShell: React.FC = () => {
   const { ready, route, navigate, shopProfile } = useApp();
   const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
   const [railLogoErr, setRailLogoErr] = useState(false);
+  const activeLogoUrl = shopProfile.shopLogo || BRAND_LOGO_URL;
+
+  useEffect(() => {
+    setRailLogoErr(false);
+  }, [activeLogoUrl]);
 
   const handleQuickPhotoSelected = (file: File) => {
     setPendingPhotoFile(file);
@@ -63,7 +68,7 @@ const AppShell: React.FC = () => {
         <div className="flex flex-col items-center gap-3">
           <div className="w-16 h-16 rounded-2xl bg-white border border-black/10 p-2 shadow-sm flex items-center justify-center">
             <img
-              src={BRAND_LOGO_URL}
+              src={activeLogoUrl}
               alt="Bhoomi Agro Traders"
               referrerPolicy="no-referrer"
               className="w-full h-full object-contain rounded-xl"
@@ -90,7 +95,7 @@ const AppShell: React.FC = () => {
             <div className="w-11 h-11 rounded-xl bg-white border border-black/10 p-1 flex items-center justify-center shrink-0 overflow-hidden">
               {!railLogoErr ? (
                 <img
-                  src={BRAND_LOGO_URL}
+                  src={activeLogoUrl}
                   alt="Bhoomi Agro Traders"
                   referrerPolicy="no-referrer"
                   onError={() => setRailLogoErr(true)}

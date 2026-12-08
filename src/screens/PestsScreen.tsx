@@ -10,6 +10,8 @@ import {
   type SeverityLevel,
 } from '../types/models';
 import { ConfirmDialog, EmptyStateCard, ModalSheet, PageHeader } from '../components/ui/CommonUI';
+import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import { SUGGESTED_CROPS, SUGGESTED_PESTS_DISEASES } from '../data/agroSuggestions';
 
 async function fileToThumbnailDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -58,7 +60,23 @@ const emptyPest = () => ({
 });
 
 export const PestsScreen: React.FC = () => {
-  const { pests, savePest, removePest, navigate, showToast } = useApp();
+  const { pests, crops, savePest, removePest, navigate, showToast } = useApp();
+
+  const pestNameSuggestions = useMemo<SuggestionOption[]>(
+    () =>
+      Array.from(new Set([...pests.map((p) => p.name), ...SUGGESTED_PESTS_DISEASES]))
+        .filter(Boolean)
+        .map((value) => ({ value })),
+    [pests]
+  );
+
+  const affectedCropSuggestions = useMemo<SuggestionOption[]>(
+    () =>
+      Array.from(new Set([...crops.map((c) => c.name), ...SUGGESTED_CROPS]))
+        .filter(Boolean)
+        .map((value) => ({ value })),
+    [crops]
+  );
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'All' | PestRecordType>('All');
@@ -276,13 +294,12 @@ export const PestsScreen: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label className="block text-xs font-semibold app-text-muted mb-1">Name *</label>
-            <input
-              type="text"
+            <SuggestionInput
               required
               value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              onChange={(val) => setForm({ ...form, name: val })}
+              suggestions={pestNameSuggestions}
               placeholder="e.g. Leaf Blast, Fall Armyworm, Zinc Deficiency"
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
             />
           </div>
 
@@ -319,12 +336,12 @@ export const PestsScreen: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold app-text-muted mb-1">Affected Crops</label>
-            <input
-              type="text"
+            <SuggestionInput
+              multiSeparator=","
               value={form.affectedCrops}
-              onChange={(e) => setForm({ ...form, affectedCrops: e.target.value })}
+              onChange={(val) => setForm({ ...form, affectedCrops: val })}
+              suggestions={affectedCropSuggestions}
               placeholder="e.g. Paddy, Maize, Tomato"
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
             />
           </div>
 

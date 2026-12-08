@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  AUTOCOMPLETE_COMPOSITIONS,
   createId,
   formatCurrency,
   formatDateInput,
@@ -20,6 +19,13 @@ import {
   type SprayScheduleRecord,
 } from '../types/models';
 import { ConfirmDialog, EmptyStateCard, ModalSheet, PageHeader } from '../components/ui/CommonUI';
+import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import {
+  SUGGESTED_AGRO_PRODUCTS,
+  SUGGESTED_COMPOSITIONS,
+  SUGGESTED_CROPS,
+  SUGGESTED_PESTS_DISEASES,
+} from '../data/agroSuggestions';
 
 interface MixItem {
   id: string;
@@ -158,12 +164,69 @@ export const SprayToolsScreen: React.FC = () => {
   const {
     products,
     customers,
+    crops,
+    pests,
     spraySchedules,
     saveSpraySchedule,
     removeSpraySchedule,
     navigate,
     showToast,
   } = useApp();
+
+  const mixChemSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const p of products) {
+      opts.push({
+        value: p.chemicalComposition ? `${p.tradeName} (${p.chemicalComposition})` : p.tradeName,
+        label: p.tradeName,
+        subtitle: p.chemicalComposition || p.category,
+        badge: 'In Shop',
+      });
+    }
+    for (const sp of SUGGESTED_AGRO_PRODUCTS) {
+      opts.push({
+        value: `${sp.tradeName} (${sp.chemicalComposition})`,
+        label: sp.tradeName,
+        subtitle: sp.chemicalComposition,
+        badge: sp.category,
+      });
+    }
+    for (const comp of SUGGESTED_COMPOSITIONS) {
+      opts.push({ value: comp, badge: 'Chemical' });
+    }
+    return opts;
+  }, [products]);
+
+  const cropSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = crops.map((c) => c.name).filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_CROPS])).map((value) => ({ value }));
+  }, [crops]);
+
+  const pestSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = pests.map((p) => p.name).filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_PESTS_DISEASES])).map((value) => ({ value }));
+  }, [pests]);
+
+  const scheduleProductSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const p of products) {
+      opts.push({
+        value: p.dosage ? `${p.tradeName} ${p.dosage}` : p.tradeName,
+        label: p.tradeName,
+        subtitle: [p.chemicalComposition, p.dosage].filter(Boolean).join(' · '),
+        badge: 'In Shop',
+      });
+    }
+    for (const sp of SUGGESTED_AGRO_PRODUCTS) {
+      opts.push({
+        value: `${sp.tradeName} ${sp.dosage}`,
+        label: sp.tradeName,
+        subtitle: `${sp.chemicalComposition} · ${sp.dosage}`,
+        badge: sp.category,
+      });
+    }
+    return opts;
+  }, [products]);
 
   const [tab, setTab] = useState<'calc' | 'mix' | 'schedule'>('calc');
 
@@ -595,25 +658,13 @@ export const SprayToolsScreen: React.FC = () => {
             )}
 
             <form onSubmit={addCustomChemToMix} className="flex gap-2">
-              <input
-                type="text"
-                list="mix-chem-list"
+              <SuggestionInput
+                className="flex-1"
                 value={customChem}
-                onChange={(e) => setCustomChem(e.target.value)}
-                placeholder="Or type chemical (e.g. Copper Oxychloride, Neem Oil)..."
-                className="flex-1 min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
+                onChange={setCustomChem}
+                suggestions={mixChemSuggestions}
+                placeholder="Or type product / chemical (e.g. Copper Oxychloride, Neem Oil)..."
               />
-              <datalist id="mix-chem-list">
-                {AUTOCOMPLETE_COMPOSITIONS.map((c) => (
-                  <option key={c} value={c} />
-                ))}
-                <option value="Chlorpyrifos 20% EC" />
-                <option value="Profenofos 50% EC" />
-                <option value="Neem Oil 1500 PPM" />
-                <option value="Calcium Nitrate" />
-                <option value="Magnesium Sulphate" />
-                <option value="Trichoderma Viride (Bio-fungicide)" />
-              </datalist>
               <button
                 type="submit"
                 className="min-h-[46px] px-4 rounded-xl app-primary-bg font-bold text-sm shrink-0"
@@ -834,34 +885,36 @@ export const SprayToolsScreen: React.FC = () => {
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Crop Name *</label>
-              <input
-                type="text"
+              <SuggestionInput
                 required
                 value={schedForm.cropName}
-                onChange={(e) => setSchedForm({ ...schedForm, cropName: e.target.value })}
+                onChange={(val) => setSchedForm({ ...schedForm, cropName: val })}
+                suggestions={cropSuggestions}
                 placeholder="e.g. Paddy, Tomato"
-                className="w-full min-h-[46px] px-3 rounded-xl app-surface-variant border app-border text-sm"
               />
             </div>
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Disease / Pest</label>
-              <input
-                type="text"
+              <SuggestionInput
+                multiSeparator=","
                 value={schedForm.diseaseOrPest}
-                onChange={(e) => setSchedForm({ ...schedForm, diseaseOrPest: e.target.value })}
-                className="w-full min-h-[46px] px-3 rounded-xl app-surface-variant border app-border text-sm"
+                onChange={(val) => setSchedForm({ ...schedForm, diseaseOrPest: val })}
+                suggestions={pestSuggestions}
+                placeholder="e.g. Blast, Thrips"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold app-text-muted mb-1">Products Used</label>
-            <input
-              type="text"
+            <label className="block text-xs font-semibold app-text-muted mb-1">
+              Products Used <span className="font-normal opacity-75">(use + for mixes)</span>
+            </label>
+            <SuggestionInput
+              multiSeparator="+"
               value={schedForm.productsUsed}
-              onChange={(e) => setSchedForm({ ...schedForm, productsUsed: e.target.value })}
+              onChange={(val) => setSchedForm({ ...schedForm, productsUsed: val })}
+              suggestions={scheduleProductSuggestions}
               placeholder="e.g. Amistar Top 1ml/L + Sticker"
-              className="w-full min-h-[46px] px-3 rounded-xl app-surface-variant border app-border text-sm"
             />
           </div>
 

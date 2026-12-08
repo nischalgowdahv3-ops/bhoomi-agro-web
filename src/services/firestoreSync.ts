@@ -57,6 +57,59 @@ function toNum(val: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function normalizeLogoValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  // Skip Android-local-only file URIs that cannot be loaded from a browser
+  if (
+    trimmed.startsWith('content://') ||
+    trimmed.startsWith('file://') ||
+    trimmed.startsWith('/data/') ||
+    trimmed.startsWith('/storage/')
+  ) {
+    return '';
+  }
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  // Treat long base64 strings from Android as embedded image data URLs
+  if (trimmed.length > 64 && /^[A-Za-z0-9+/=\r\n]+$/.test(trimmed)) {
+    const clean = trimmed.replace(/\s+/g, '');
+    const mime = clean.startsWith('iVBOR')
+      ? 'image/png'
+      : clean.startsWith('UklGR')
+      ? 'image/webp'
+      : 'image/jpeg';
+    return `data:${mime};base64,${clean}`;
+  }
+  return '';
+}
+
+function extractShopLogo(data: DocumentData): string {
+  const candidates = [
+    data.shopLogo,
+    data.logoDataUrl,
+    data.logoBase64,
+    data.shopLogoBase64,
+    data.logoUrl,
+    data.shopLogoUrl,
+    data.logoImage,
+    data.logo,
+    data.imageBase64,
+  ];
+  for (const c of candidates) {
+    const normalized = normalizeLogoValue(c);
+    if (normalized) return normalized;
+  }
+  return '';
+}
+
 function normalizeCategory(raw: unknown): ProductCategory {
   const s = toStr(raw).toLowerCase();
   for (const cat of PRODUCT_CATEGORIES) {
@@ -342,9 +395,14 @@ export function subscribeUserFirestore(uid: string, cb: LiveSyncCallbacks): () =
         let metaDocId: string | null = null;
         let syncedTheme: ThemeId | undefined;
         let syncedWeather: WeatherLocation | undefined;
+        let syncedLogo = '';
 
         for (const d of snap.docs) {
           const data = d.data();
+          const docLogo = extractShopLogo(data);
+          if (docLogo) {
+            syncedLogo = docLogo;
+          }
           if (data.shopName !== undefined || data.ownerName !== undefined || d.id === 'profile' || d.id === 'shopProfile') {
             metaDocId = d.id;
             const now = Date.now();
@@ -355,6 +413,7 @@ export function subscribeUserFirestore(uid: string, cb: LiveSyncCallbacks): () =
               shopPhone: toStr(data.shopPhone),
               shopAddress: toStr(data.shopAddress),
               licenseInfo: toStr(data.licenseInfo),
+              shopLogo: docLogo || syncedLogo || undefined,
               lowStockThreshold: toNum(data.lowStockThreshold, DEFAULT_SHOP_PROFILE.lowStockThreshold),
               expiryWarningDays: toNum(data.expiryWarningDays, DEFAULT_SHOP_PROFILE.expiryWarningDays),
               createdAtMillis: toMillis(data.createdAtMillis, now),
@@ -375,6 +434,9 @@ export function subscribeUserFirestore(uid: string, cb: LiveSyncCallbacks): () =
               };
             }
           }
+        }
+        if (profile && syncedLogo && !profile.shopLogo) {
+          profile.shopLogo = syncedLogo;
         }
         cb.onShopMeta(profile, metaDocId, syncedTheme, syncedWeather);
         cb.onSyncActivity();
@@ -602,6 +664,10 @@ export async function syncShopMetaToCloud(
       createdAtMillis: profile.createdAtMillis,
       updatedAtMillis: profile.updatedAtMillis,
     };
+    if (profile.shopLogo !== undefined) {
+      payload.shopLogo = profile.shopLogo;
+      payload.logoBase64 = profile.shopLogo;
+    }
     if (extra?.theme) payload.theme = extra.theme;
     if (extra?.weatherLocation) payload.weatherLocation = extra.weatherLocation;
     await setDoc(doc(db, `users/${uid}/shopMeta`, targetDocId), payload, { merge: true });

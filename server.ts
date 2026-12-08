@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,9 +19,9 @@ const PRODUCT_CATEGORIES = [
 ] as const;
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not configured on the server. Add it in Render Environment Variables or Settings > Secrets.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -31,6 +31,86 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function formatGeminiError(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error || fallback);
+  let msg = raw;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed?.error?.message) {
+      msg = String(parsed.error.message);
+    }
+  } catch {
+    // plain error string
+  }
+  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+    return 'Invalid or unauthorized GEMINI_API_KEY. Please check your Gemini API key in Render Environment Variables (or Settings > Secrets).';
+  }
+  if (/RESOURCE_EXHAUSTED|quota|429/i.test(msg)) {
+    return 'Gemini API free-tier rate limit reached. Please wait a few seconds and try again.';
+  }
+  if (/503|UNAVAILABLE|high demand/i.test(msg)) {
+    return 'AI service is temporarily busy. Please try again in a few seconds.';
+  }
+  return msg || fallback;
+}
+
+function parseJsonResponseText(raw: string): Record<string, unknown> {
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(trimmed) as Record<string, unknown>;
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function generateAgronomyJson(
+  ai: GoogleGenAI,
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'],
+  responseSchema: Schema
+): Promise<Record<string, unknown>> {
+  const attempts: { model: string; thinkingLevel: ThinkingLevel; delayBeforeMs: number }[] = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayBeforeMs: 0 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 300 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayBeforeMs: 900 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await sleep(attempt.delayBeforeMs);
+    }
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema,
+          thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+        },
+      });
+      const text = response.text ?? '';
+      if (!text.trim()) {
+        throw new Error('Empty response from Gemini model.');
+      }
+      return parseJsonResponseText(text);
+    } catch (err: unknown) {
+      lastError = err;
+      const errStr = err instanceof Error ? err.message : String(err);
+      // Do not retry if the API key itself is invalid
+      if (/API_KEY_INVALID|API key not valid/i.test(errStr)) {
+        throw err;
+      }
+      // Retry / fall back on 503, 429, 404, 500, or transient network/parse issues
+    }
+  }
+  throw lastError ?? new Error('Gemini API request failed.');
 }
 
 function isSafePublicUrl(raw: string): URL | null {
@@ -154,48 +234,42 @@ async function createServer() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `You are an expert Indian agronomy and agrochemical dealer assistant for Karnataka / India agriculture. Provide accurate, practical Indian agrochemical and crop-care details for the query: "${query}". Map category strictly to one of: ${PRODUCT_CATEGORIES.join(', ')}. Include realistic Indian dosages per litre and per acre, target pests/diseases, compatible crops, and safety notes.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING, description: 'Product trade name or agronomy subject title' },
-              category: { type: Type.STRING, description: 'One of the 8 Indian agro product categories' },
-              company: { type: Type.STRING, description: 'Manufacturer or brand name in India, or Generic' },
-              chemicalComposition: { type: Type.STRING, description: 'Active technical ingredient and formulation e.g. Imidacloprid 17.8% SL' },
-              dosagePerLitre: { type: Type.STRING, description: 'Recommended dosage per litre of water e.g. 0.5 ml/L or 2 g/L' },
-              dosagePerAcre: { type: Type.STRING, description: 'Recommended dosage per acre e.g. 100 ml/acre' },
-              targetPestsOrDiseases: { type: Type.STRING, description: 'Comma-separated target pests, diseases, weeds, or deficiencies' },
-              compatibleCrops: { type: Type.STRING, description: 'Comma-separated compatible Indian crops (e.g. Paddy, Sugarcane, Tomato, Ragi, Cotton)' },
-              summary: { type: Type.STRING, description: 'Concise practical usage guide in 2-3 sentences' },
-              safetyNotes: { type: Type.STRING, description: 'Pre-harvest interval (PHI), PPE, and mixing caution' },
-            },
-            required: [
-              'title',
-              'category',
-              'company',
-              'chemicalComposition',
-              'dosagePerLitre',
-              'dosagePerAcre',
-              'targetPestsOrDiseases',
-              'compatibleCrops',
-              'summary',
-              'safetyNotes',
-            ],
+      const parsed = await generateAgronomyJson(
+        ai,
+        `You are an expert Indian agronomy and agrochemical dealer assistant for Karnataka / India agriculture. Provide accurate, practical Indian agrochemical and crop-care details for the query: "${query}". Map category strictly to one of: ${PRODUCT_CATEGORIES.join(', ')}. Include realistic Indian dosages per litre and per acre, target pests/diseases, compatible crops, and safety notes.`,
+        {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING, description: 'Product trade name or agronomy subject title' },
+            category: { type: Type.STRING, description: 'One of the 8 Indian agro product categories' },
+            company: { type: Type.STRING, description: 'Manufacturer or brand name in India, or Generic' },
+            chemicalComposition: { type: Type.STRING, description: 'Active technical ingredient and formulation e.g. Imidacloprid 17.8% SL' },
+            dosagePerLitre: { type: Type.STRING, description: 'Recommended dosage per litre of water e.g. 0.5 ml/L or 2 g/L' },
+            dosagePerAcre: { type: Type.STRING, description: 'Recommended dosage per acre e.g. 100 ml/acre' },
+            targetPestsOrDiseases: { type: Type.STRING, description: 'Comma-separated target pests, diseases, weeds, or deficiencies' },
+            compatibleCrops: { type: Type.STRING, description: 'Comma-separated compatible Indian crops (e.g. Paddy, Sugarcane, Tomato, Ragi, Cotton)' },
+            summary: { type: Type.STRING, description: 'Concise practical usage guide in 2-3 sentences' },
+            safetyNotes: { type: Type.STRING, description: 'Pre-harvest interval (PHI), PPE, and mixing caution' },
           },
-        },
-      });
+          required: [
+            'title',
+            'category',
+            'company',
+            'chemicalComposition',
+            'dosagePerLitre',
+            'dosagePerAcre',
+            'targetPestsOrDiseases',
+            'compatibleCrops',
+            'summary',
+            'safetyNotes',
+          ],
+        }
+      );
 
-      const rawText = (response.text ?? '').trim();
-      const parsed = JSON.parse(rawText);
-      parsed.category = normalizeCategory(parsed.category);
+      parsed.category = normalizeCategory(String(parsed.category ?? ''));
       return res.json(parsed);
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : 'Failed to complete agronomy search.';
-      return res.status(500).json({ error: msg });
+      return res.status(500).json({ error: formatGeminiError(error, 'Failed to complete agronomy search.') });
     }
   });
 
@@ -217,9 +291,9 @@ async function createServer() {
         cropHint ? ` Farmer indicated the crop may be: ${cropHint}.` : ''
       } Identify any crop disease, insect pest, nutrient deficiency, weed, or confirm if the plant looks healthy. Return structured Indian agronomy guidance including practical chemical technical names commonly sold in Indian agro shops (such as Azoxystrobin, Mancozeb, Carbendazim, Imidacloprid, Chlorantraniliprole, Emamectin Benzoate, Copper Oxychloride, etc.), dosage per litre, dosage per acre, and preventive measures.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
+      const parsed = await generateAgronomyJson(
+        ai,
+        {
           parts: [
             {
               inlineData: {
@@ -230,58 +304,52 @@ async function createServer() {
             { text: prompt },
           ],
         },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              diseaseOrPestName: { type: Type.STRING },
-              recordType: { type: Type.STRING, description: 'Strictly one of: Disease, Pest, Deficiency, Weed, Healthy' },
-              cropName: { type: Type.STRING },
-              severity: { type: Type.STRING, description: 'Strictly one of: Low, Medium, High' },
-              confidence: { type: Type.STRING, description: 'Confidence percentage or level e.g. High (88%)' },
-              visibleSymptoms: { type: Type.STRING },
-              recommendedCure: { type: Type.STRING },
-              recommendedChemicals: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'List of 2-4 active chemical technical names or formulations',
-              },
-              dosagePerLitre: { type: Type.STRING },
-              dosagePerAcre: { type: Type.STRING },
-              preventiveMeasures: { type: Type.STRING },
+        {
+          type: Type.OBJECT,
+          properties: {
+            diseaseOrPestName: { type: Type.STRING },
+            recordType: { type: Type.STRING, description: 'Strictly one of: Disease, Pest, Deficiency, Weed, Healthy' },
+            cropName: { type: Type.STRING },
+            severity: { type: Type.STRING, description: 'Strictly one of: Low, Medium, High' },
+            confidence: { type: Type.STRING, description: 'Confidence percentage or level e.g. High (88%)' },
+            visibleSymptoms: { type: Type.STRING },
+            recommendedCure: { type: Type.STRING },
+            recommendedChemicals: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'List of 2-4 active chemical technical names or formulations',
             },
-            required: [
-              'diseaseOrPestName',
-              'recordType',
-              'cropName',
-              'severity',
-              'confidence',
-              'visibleSymptoms',
-              'recommendedCure',
-              'recommendedChemicals',
-              'dosagePerLitre',
-              'dosagePerAcre',
-              'preventiveMeasures',
-            ],
+            dosagePerLitre: { type: Type.STRING },
+            dosagePerAcre: { type: Type.STRING },
+            preventiveMeasures: { type: Type.STRING },
           },
-        },
-      });
+          required: [
+            'diseaseOrPestName',
+            'recordType',
+            'cropName',
+            'severity',
+            'confidence',
+            'visibleSymptoms',
+            'recommendedCure',
+            'recommendedChemicals',
+            'dosagePerLitre',
+            'dosagePerAcre',
+            'preventiveMeasures',
+          ],
+        }
+      );
 
-      const rawText = (response.text ?? '').trim();
-      const parsed = JSON.parse(rawText);
       const validTypes = ['Disease', 'Pest', 'Deficiency', 'Weed', 'Healthy'];
-      if (!validTypes.includes(parsed.recordType)) {
+      if (!validTypes.includes(String(parsed.recordType ?? ''))) {
         parsed.recordType = 'Disease';
       }
       const validSeverity = ['Low', 'Medium', 'High'];
-      if (!validSeverity.includes(parsed.severity)) {
+      if (!validSeverity.includes(String(parsed.severity ?? ''))) {
         parsed.severity = 'Medium';
       }
       return res.json(parsed);
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : 'Failed to diagnose crop image.';
-      return res.status(500).json({ error: msg });
+      return res.status(500).json({ error: formatGeminiError(error, 'Failed to diagnose crop image.') });
     }
   });
 
@@ -325,60 +393,55 @@ async function createServer() {
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Extract agricultural product details from this scanned QR code / barcode / GS1 Digital Link payload for an Indian agrochemicals shop.
+      const parsed = await generateAgronomyJson(
+        ai,
+        `Extract agricultural product details from this scanned QR code / barcode / GS1 Digital Link payload for an Indian agrochemicals shop.
 Raw scanned payload: ${rawPayload}
 Parsed GS1 fields: ${JSON.stringify(gs1)}
 ${webContext ? `Fetched product webpage text snippet:\n${webContext}` : 'No webpage text available; infer from payload, URL path, brand domain, or barcode if recognizable.'}
 
 Map "category" strictly to one of: ${PRODUCT_CATEGORIES.join(', ')}.
 If a field cannot be determined with certainty, return an empty string (or 0 for sellingPrice) rather than making up false prices. Format expiryDate as YYYY-MM-DD if known, else "".`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              tradeName: { type: Type.STRING },
-              company: { type: Type.STRING },
-              category: { type: Type.STRING },
-              chemicalComposition: { type: Type.STRING },
-              dosage: { type: Type.STRING },
-              sellingPrice: { type: Type.NUMBER },
-              expiryDate: { type: Type.STRING },
-              barcode: { type: Type.STRING },
-              batchNumber: { type: Type.STRING },
-            },
-            required: [
-              'tradeName',
-              'company',
-              'category',
-              'chemicalComposition',
-              'dosage',
-              'sellingPrice',
-              'expiryDate',
-              'barcode',
-              'batchNumber',
-            ],
+        {
+          type: Type.OBJECT,
+          properties: {
+            tradeName: { type: Type.STRING },
+            company: { type: Type.STRING },
+            category: { type: Type.STRING },
+            chemicalComposition: { type: Type.STRING },
+            dosage: { type: Type.STRING },
+            sellingPrice: { type: Type.NUMBER },
+            expiryDate: { type: Type.STRING },
+            barcode: { type: Type.STRING },
+            batchNumber: { type: Type.STRING },
           },
-        },
-      });
+          required: [
+            'tradeName',
+            'company',
+            'category',
+            'chemicalComposition',
+            'dosage',
+            'sellingPrice',
+            'expiryDate',
+            'barcode',
+            'batchNumber',
+          ],
+        }
+      );
 
-      const parsed = JSON.parse((response.text ?? '{}').trim());
       return res.json({
-        tradeName: parsed.tradeName || '',
-        company: parsed.company || '',
-        category: normalizeCategory(parsed.category),
-        chemicalComposition: parsed.chemicalComposition || '',
-        dosage: parsed.dosage || '',
+        tradeName: String(parsed.tradeName || ''),
+        company: String(parsed.company || ''),
+        category: normalizeCategory(String(parsed.category || '')),
+        chemicalComposition: String(parsed.chemicalComposition || ''),
+        dosage: String(parsed.dosage || ''),
         sellingPrice: Number(parsed.sellingPrice) || 0,
-        expiryDate: parsed.expiryDate || gs1.expiryDate || '',
-        barcode: (parsed.barcode || canonicalBarcode).slice(0, 80),
-        batchNumber: parsed.batchNumber || gs1.batch || '',
+        expiryDate: String(parsed.expiryDate || gs1.expiryDate || ''),
+        barcode: String(parsed.barcode || canonicalBarcode).slice(0, 80),
+        batchNumber: String(parsed.batchNumber || gs1.batch || ''),
       });
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : 'Failed to extract product details from QR code.';
-      return res.status(500).json({ error: msg });
+      return res.status(500).json({ error: formatGeminiError(error, 'Failed to extract product details from QR code.') });
     }
   });
 

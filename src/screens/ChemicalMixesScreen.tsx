@@ -2,12 +2,18 @@ import React, { useMemo, useState } from 'react';
 import { Edit2, FlaskConical, Plus, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  AUTOCOMPLETE_COMPOSITIONS,
-  AUTOCOMPLETE_DOSAGES,
   createId,
   type ChemicalCombination,
 } from '../types/models';
 import { ConfirmDialog, EmptyStateCard, ModalSheet, PageHeader } from '../components/ui/CommonUI';
+import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import {
+  SUGGESTED_AGRO_PRODUCTS,
+  SUGGESTED_COMPOSITIONS,
+  SUGGESTED_DOSAGES_ACRE,
+  SUGGESTED_DOSAGES_LITRE,
+  SUGGESTED_PESTS_DISEASES,
+} from '../data/agroSuggestions';
 
 const emptyMix = () => ({
   productNames: '',
@@ -19,7 +25,7 @@ const emptyMix = () => ({
 });
 
 export const ChemicalMixesScreen: React.FC = () => {
-  const { combinations, saveCombination, removeCombination, navigate } = useApp();
+  const { combinations, products, pests, saveCombination, removeCombination, navigate } = useApp();
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ChemicalCombination | null>(null);
@@ -37,6 +43,73 @@ export const ChemicalMixesScreen: React.FC = () => {
         c.notes.toLowerCase().includes(q)
     );
   }, [combinations, search]);
+
+  const mixSearchSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const c of combinations) {
+      opts.push({
+        value: c.productNames,
+        subtitle: [c.chemicalComposition, c.targetPestOrDisease].filter(Boolean).join(' · '),
+        badge: 'Saved Mix',
+      });
+    }
+    for (const p of products) {
+      opts.push({ value: p.tradeName, subtitle: p.chemicalComposition, badge: 'Product' });
+    }
+    for (const comp of SUGGESTED_COMPOSITIONS) {
+      opts.push({ value: comp, badge: 'Chemical' });
+    }
+    for (const pest of SUGGESTED_PESTS_DISEASES) {
+      opts.push({ value: pest, badge: 'Pest/Disease' });
+    }
+    return opts;
+  }, [combinations, products]);
+
+  const productNameSuggestions = useMemo<SuggestionOption[]>(() => {
+    const opts: SuggestionOption[] = [];
+    for (const p of products) {
+      opts.push({
+        value: p.tradeName,
+        subtitle: [p.chemicalComposition, p.dosage].filter(Boolean).join(' · '),
+        badge: 'In Shop',
+        meta: { composition: p.chemicalComposition, dosage: p.dosage },
+      });
+    }
+    for (const sp of SUGGESTED_AGRO_PRODUCTS) {
+      opts.push({
+        value: sp.tradeName,
+        subtitle: `${sp.chemicalComposition} · ${sp.dosage}`,
+        badge: sp.category,
+        meta: { composition: sp.chemicalComposition, dosage: sp.dosage },
+      });
+    }
+    return opts;
+  }, [products]);
+
+  const compositionSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = [
+      ...products.map((p) => p.chemicalComposition),
+      ...combinations.map((c) => c.chemicalComposition),
+    ].filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_COMPOSITIONS])).map((value) => ({ value }));
+  }, [products, combinations]);
+
+  const targetSuggestions = useMemo<SuggestionOption[]>(() => {
+    const saved = [
+      ...pests.map((p) => p.name),
+      ...combinations.map((c) => c.targetPestOrDisease),
+    ].filter(Boolean);
+    return Array.from(new Set([...saved, ...SUGGESTED_PESTS_DISEASES])).map((value) => ({ value }));
+  }, [pests, combinations]);
+
+  const dosageLitreSuggestions = useMemo<SuggestionOption[]>(
+    () => SUGGESTED_DOSAGES_LITRE.map((value) => ({ value })),
+    []
+  );
+  const dosageAcreSuggestions = useMemo<SuggestionOption[]>(
+    () => SUGGESTED_DOSAGES_ACRE.map((value) => ({ value })),
+    []
+  );
 
   const openAdd = () => {
     setEditing(null);
@@ -94,16 +167,16 @@ export const ChemicalMixesScreen: React.FC = () => {
         }
       />
 
-      <div className="relative">
-        <Search className="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search product mix, chemical, or target pest..."
-          className="w-full min-h-[46px] pl-10 pr-4 rounded-2xl app-surface border app-border text-sm"
-        />
-      </div>
+      <SuggestionInput
+        value={search}
+        onChange={setSearch}
+        suggestions={mixSearchSuggestions}
+        showOnFocusEmpty={false}
+        clearable
+        leftIcon={<Search className="w-4 h-4 app-text-muted" />}
+        placeholder="Search product mix, chemical, or target pest..."
+        inputClassName="w-full min-h-[46px] pr-4 rounded-2xl app-surface border app-border text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+      />
 
       {filtered.length === 0 ? (
         <EmptyStateCard
@@ -176,68 +249,76 @@ export const ChemicalMixesScreen: React.FC = () => {
       >
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
-            <label className="block text-xs font-semibold app-text-muted mb-1">Product Names *</label>
-            <input
-              type="text"
+            <label className="block text-xs font-semibold app-text-muted mb-1">
+              Product Names * <span className="font-normal opacity-75">(use + to combine multiple)</span>
+            </label>
+            <SuggestionInput
               required
+              multiSeparator="+"
               value={form.productNames}
-              onChange={(e) => setForm({ ...form, productNames: e.target.value })}
+              onChange={(val) => setForm({ ...form, productNames: val })}
+              onSelectOption={(opt) => {
+                const meta = opt.meta as { composition?: string; dosage?: string } | undefined;
+                if (meta?.composition) {
+                  setForm((prev) => {
+                    const existing = prev.chemicalComposition.trim();
+                    const nextComp = !existing
+                      ? meta.composition!
+                      : existing.toLowerCase().includes(meta.composition!.toLowerCase())
+                      ? existing
+                      : `${existing} + ${meta.composition}`;
+                    return {
+                      ...prev,
+                      chemicalComposition: nextComp,
+                      dosagePerLitre: prev.dosagePerLitre.trim() || meta.dosage || '',
+                    };
+                  });
+                }
+              }}
+              suggestions={productNameSuggestions}
               placeholder="e.g. Amistar Top + Sticker"
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
             />
           </div>
 
           <div>
             <label className="block text-xs font-semibold app-text-muted mb-1">Chemical Composition</label>
-            <input
-              type="text"
-              list="mix-comp-list"
+            <SuggestionInput
+              multiSeparator="+"
               value={form.chemicalComposition}
-              onChange={(e) => setForm({ ...form, chemicalComposition: e.target.value })}
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
+              onChange={(val) => setForm({ ...form, chemicalComposition: val })}
+              suggestions={compositionSuggestions}
+              placeholder="e.g. Azoxystrobin + Tebuconazole"
             />
-            <datalist id="mix-comp-list">
-              {AUTOCOMPLETE_COMPOSITIONS.map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
           </div>
 
           <div>
             <label className="block text-xs font-semibold app-text-muted mb-1">Target Pest / Disease</label>
-            <input
-              type="text"
+            <SuggestionInput
+              multiSeparator=","
               value={form.targetPestOrDisease}
-              onChange={(e) => setForm({ ...form, targetPestOrDisease: e.target.value })}
-              className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
+              onChange={(val) => setForm({ ...form, targetPestOrDisease: val })}
+              suggestions={targetSuggestions}
+              placeholder="e.g. Leaf Blast, Thrips, Powdery Mildew"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Dosage / Litre</label>
-              <input
-                type="text"
-                list="mix-dosage-list"
+              <SuggestionInput
                 value={form.dosagePerLitre}
-                onChange={(e) => setForm({ ...form, dosagePerLitre: e.target.value })}
+                onChange={(val) => setForm({ ...form, dosagePerLitre: val })}
+                suggestions={dosageLitreSuggestions}
                 placeholder="e.g. 1 ml/L"
-                className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
               />
-              <datalist id="mix-dosage-list">
-                {AUTOCOMPLETE_DOSAGES.map((d) => (
-                  <option key={d} value={d} />
-                ))}
-              </datalist>
             </div>
             <div>
               <label className="block text-xs font-semibold app-text-muted mb-1">Dosage / Acre</label>
-              <input
-                type="text"
+              <SuggestionInput
                 value={form.dosagePerAcre}
-                onChange={(e) => setForm({ ...form, dosagePerAcre: e.target.value })}
+                onChange={(val) => setForm({ ...form, dosagePerAcre: val })}
+                suggestions={dosageAcreSuggestions}
                 placeholder="e.g. 200 ml/acre"
-                className="w-full min-h-[46px] px-3.5 rounded-xl app-surface-variant border app-border text-sm"
               />
             </div>
           </div>

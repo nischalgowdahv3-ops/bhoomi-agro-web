@@ -1,18 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Cloud,
   FileSpreadsheet,
+  ImagePlus,
   LogIn,
   LogOut,
   Palette,
+  RotateCcw,
   Save,
   Smartphone,
   Store,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { UI_THEMES, type ThemeId } from '../types/models';
+import { BRAND_LOGO_URL, UI_THEMES, type ThemeId } from '../types/models';
 import { ConfirmDialog, PageHeader } from '../components/ui/CommonUI';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 
@@ -38,7 +40,10 @@ export const SettingsScreen: React.FC = () => {
     cloudSyncStatus,
     signInWithGoogle,
     signOutGoogle,
+    showToast,
   } = useApp();
+
+  const logoInputRef = useRef<HTMLInputElement>(null);
 
   const [form, setForm] = useState({
     shopName: shopProfile.shopName,
@@ -62,6 +67,54 @@ export const SettingsScreen: React.FC = () => {
       expiryWarningDays: String(shopProfile.expiryWarningDays),
     });
   }, [shopProfile]);
+
+  const handleLogoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const maxDim = 256;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const w = Math.max(1, Math.round(img.width * scale));
+            const h = Math.max(1, Math.round(img.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return reject(new Error('Canvas unavailable'));
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', 0.85));
+          };
+          img.onerror = () => reject(new Error('Invalid image file'));
+          img.src = String(reader.result || '');
+        };
+        reader.onerror = () => reject(new Error('Could not read file'));
+        reader.readAsDataURL(file);
+      });
+      await updateShopProfile({
+        ...shopProfile,
+        shopLogo: dataUrl,
+      });
+      showToast('Shop logo updated & synced');
+    } catch {
+      showToast('Could not process selected logo image', 'error');
+    }
+  };
+
+  const handleResetLogo = async () => {
+    await updateShopProfile({
+      ...shopProfile,
+      shopLogo: '',
+    });
+    showToast('Shop logo reset to default');
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,6 +194,51 @@ export const SettingsScreen: React.FC = () => {
         <div className="flex items-center gap-2">
           <Store className="w-5 h-5 app-primary-text" />
           <h2 className="text-base font-bold">Shop Profile</h2>
+        </div>
+
+        <input
+          ref={logoInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleLogoFileSelected}
+          className="hidden"
+        />
+
+        <div className="rounded-2xl app-surface-variant p-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-14 h-14 rounded-2xl bg-white border border-black/10 p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src={shopProfile.shopLogo || BRAND_LOGO_URL}
+                alt="Shop logo preview"
+                className="w-full h-full object-contain rounded-xl"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold">Shop Logo</p>
+              <p className="text-xs app-text-muted">Synced across devices with Cloud Sync</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => logoInputRef.current?.click()}
+              className="min-h-[40px] px-3 rounded-xl app-primary-bg text-xs font-bold flex items-center gap-1.5"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>Upload</span>
+            </button>
+            {shopProfile.shopLogo && (
+              <button
+                type="button"
+                onClick={handleResetLogo}
+                className="min-h-[40px] min-w-[40px] rounded-xl app-surface border app-border flex items-center justify-center"
+                title="Reset to default logo"
+                aria-label="Reset shop logo"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <form onSubmit={handleSaveProfile} className="space-y-3">

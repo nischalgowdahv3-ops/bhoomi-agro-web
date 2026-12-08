@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -40,6 +40,12 @@ import {
 } from '../types/models';
 import { ModalSheet } from '../components/ui/CommonUI';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import {
+  SUGGESTED_AGRO_PRODUCTS,
+  SUGGESTED_COMPOSITIONS,
+  SUGGESTED_CROPS,
+  SUGGESTED_PESTS_DISEASES,
+} from '../data/agroSuggestions';
 
 interface HomeScreenProps {
   onQuickPhotoSelected: (file: File) => void;
@@ -74,6 +80,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
   const [onlineResult, setOnlineResult] = useState<OnlineAgronomyResult | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
+  const activeLogoUrl = shopProfile.shopLogo || BRAND_LOGO_URL;
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [activeLogoUrl]);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
@@ -133,6 +144,49 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
       total: prod.length + cust.length + comb.length + crp.length + pst.length,
     };
   }, [trimmedQuery, products, customers, combinations, crops, pests]);
+
+  const topicSuggestions = useMemo(() => {
+    if (!trimmedQuery) return [];
+    const results: { label: string; kind: string; queryText: string }[] = [];
+    const seen = new Set<string>();
+    const add = (label: string, kind: string, queryText = label) => {
+      const k = label.toLowerCase();
+      if (seen.has(k) || k === trimmedQuery) return;
+      seen.add(k);
+      results.push({ label, kind, queryText });
+    };
+
+    for (const p of SUGGESTED_AGRO_PRODUCTS) {
+      if (
+        p.tradeName.toLowerCase().includes(trimmedQuery) ||
+        p.chemicalComposition.toLowerCase().includes(trimmedQuery) ||
+        p.company.toLowerCase().includes(trimmedQuery) ||
+        p.category.toLowerCase().includes(trimmedQuery)
+      ) {
+        add(`${p.tradeName} (${p.company})`, p.category, p.tradeName);
+      }
+      if (results.length >= 6) break;
+    }
+    for (const comp of SUGGESTED_COMPOSITIONS) {
+      if (comp.toLowerCase().includes(trimmedQuery)) {
+        add(comp, 'Chemical');
+      }
+      if (results.length >= 10) break;
+    }
+    for (const pest of SUGGESTED_PESTS_DISEASES) {
+      if (pest.toLowerCase().includes(trimmedQuery)) {
+        add(pest, 'Pest/Disease');
+      }
+      if (results.length >= 13) break;
+    }
+    for (const crop of SUGGESTED_CROPS) {
+      if (crop.toLowerCase().includes(trimmedQuery)) {
+        add(crop, 'Crop');
+      }
+      if (results.length >= 16) break;
+    }
+    return results.slice(0, 8);
+  }, [trimmedQuery]);
 
   const handleOnlineSearch = async () => {
     const q = query.trim();
@@ -345,7 +399,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
           <div className="w-14 h-14 rounded-2xl bg-white border border-black/10 p-1.5 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
             {!logoFailed ? (
               <img
-                src={BRAND_LOGO_URL}
+                src={activeLogoUrl}
                 alt="Bhoomi Agro Traders logo"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoFailed(true)}
@@ -479,6 +533,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
 
             {onlineError && (
               <div className="rounded-xl badge-danger p-3 text-xs font-medium">{onlineError}</div>
+            )}
+
+            {topicSuggestions.length > 0 && (
+              <div>
+                <p className="text-[11px] font-bold app-text-muted mb-1.5">
+                  Related Suggestions (Tap to fill)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {topicSuggestions.map((s) => (
+                    <button
+                      key={`${s.kind}-${s.label}`}
+                      type="button"
+                      onClick={() => setQuery(s.queryText)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-xl app-surface-variant border app-border text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition"
+                    >
+                      <span>{s.label}</span>
+                      <span className="text-[10px] app-text-muted">· {s.kind}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
 
             {localMatches.total === 0 ? (
