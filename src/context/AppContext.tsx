@@ -62,6 +62,7 @@ export interface RouteParams {
   openDiseaseUpload?: boolean;
   prefillProduct?: Partial<Product>;
   initialProductId?: string;
+  initialSearch?: string;
 }
 
 export type CloudSyncStatus = 'signed_out' | 'connecting' | 'synced' | 'error';

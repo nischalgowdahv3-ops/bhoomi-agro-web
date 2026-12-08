@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Edit2, Package, Plus, QrCode, Search, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -40,11 +40,19 @@ const emptyForm = () => ({
 });
 
 export const ProductsScreen: React.FC = () => {
-  const { products, shopProfile, saveProduct, removeProduct, navigate } = useApp();
+  const { products, shopProfile, routeParams, saveProduct, removeProduct, navigate } = useApp();
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(routeParams.initialSearch || '');
   const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
   const [alertFilter, setAlertFilter] = useState<'all' | 'low' | 'expiry'>('all');
+
+  useEffect(() => {
+    if (routeParams.initialSearch) {
+      setSearch(routeParams.initialSearch);
+      setSelectedCategory('All');
+      setAlertFilter('all');
+    }
+  }, [routeParams.initialSearch]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);

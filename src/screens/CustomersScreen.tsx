@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Edit2, MapPin, Phone, Plus, Search, Trash2, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { createId, type Customer } from '../types/models';
@@ -17,10 +17,17 @@ const emptyCustomer = (nextSeq: number) => ({
 });
 
 export const CustomersScreen: React.FC = () => {
-  const { customers, saveCustomer, removeCustomer } = useApp();
+  const { customers, routeParams, saveCustomer, removeCustomer } = useApp();
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(routeParams.initialSearch || '');
   const [villageFilter, setVillageFilter] = useState<string>('All');
+
+  useEffect(() => {
+    if (routeParams.initialSearch) {
+      setSearch(routeParams.initialSearch);
+      setVillageFilter('All');
+    }
+  }, [routeParams.initialSearch]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [form, setForm] = useState(emptyCustomer(1));

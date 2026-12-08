@@ -15,6 +15,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { BRAND_LOGO_URL, type AppRoute } from './types/models';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ToastContainer } from './components/ui/CommonUI';
+import { GlobalSearchHeader } from './components/GlobalSearchHeader';
 import { HomeScreen } from './screens/HomeScreen';
 import { CustomersScreen } from './screens/CustomersScreen';
 import { ProductsScreen } from './screens/ProductsScreen';
@@ -163,31 +164,34 @@ const AppShell: React.FC = () => {
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <main className="flex-1 min-w-0 pt-safe mb-nav-safe min-[840px]:pb-10 px-4 sm:px-6 lg:px-8 py-4">
-        <div className="max-w-5xl mx-auto">
-          {route === 'home' && <HomeScreen onQuickPhotoSelected={handleQuickPhotoSelected} />}
-          {route === 'customers' && <CustomersScreen />}
-          {route === 'products' && <ProductsScreen />}
-          {route === 'stock' && <StockControlScreen />}
-          {route === 'settings' && <SettingsScreen />}
-          {route === 'qr' && <QrScannerScreen />}
-          {route === 'spray-tools' && <SprayToolsScreen />}
-          {route === 'weather' && <WeatherScreen />}
-          {route === 'cloud-backup' && <CloudBackupScreen />}
-          {route === 'combination-table' && <CombinationTableScreen />}
-          {route === 'crops' && <CropsScreen />}
-          {route === 'pests' && <PestsScreen />}
-          {route === 'chemical-mixes' && <ChemicalMixesScreen />}
-          {route === 'excel' && <ExcelScreen />}
-          {route === 'disease-scanner' && (
-            <DiseaseScannerScreen
-              pendingFile={pendingPhotoFile}
-              onClearPendingFile={() => setPendingPhotoFile(null)}
-            />
-          )}
-        </div>
-      </main>
+      {/* Main Column with Sticky Global Search Header */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <GlobalSearchHeader />
+        <main className="flex-1 min-w-0 mb-nav-safe min-[840px]:pb-10 px-4 sm:px-6 lg:px-8 py-4">
+          <div className="max-w-5xl mx-auto">
+            {route === 'home' && <HomeScreen onQuickPhotoSelected={handleQuickPhotoSelected} />}
+            {route === 'customers' && <CustomersScreen />}
+            {route === 'products' && <ProductsScreen />}
+            {route === 'stock' && <StockControlScreen />}
+            {route === 'settings' && <SettingsScreen />}
+            {route === 'qr' && <QrScannerScreen />}
+            {route === 'spray-tools' && <SprayToolsScreen />}
+            {route === 'weather' && <WeatherScreen />}
+            {route === 'cloud-backup' && <CloudBackupScreen />}
+            {route === 'combination-table' && <CombinationTableScreen />}
+            {route === 'crops' && <CropsScreen />}
+            {route === 'pests' && <PestsScreen />}
+            {route === 'chemical-mixes' && <ChemicalMixesScreen />}
+            {route === 'excel' && <ExcelScreen />}
+            {route === 'disease-scanner' && (
+              <DiseaseScannerScreen
+                pendingFile={pendingPhotoFile}
+                onClearPendingFile={() => setPendingPhotoFile(null)}
+              />
+            )}
+          </div>
+        </main>
+      </div>
 
       {/* Mobile (< 840px) Fixed 5-Tab Bottom Navigation Bar */}
       <nav

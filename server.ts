@@ -19,7 +19,7 @@ const PRODUCT_CATEGORIES = [
 ] as const;
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = process.env.GEMINI_API_KEY?.trim().replace(/^["']|["']$/g, '');
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured on the server. Add it in Render Environment Variables or Settings > Secrets.');
   }

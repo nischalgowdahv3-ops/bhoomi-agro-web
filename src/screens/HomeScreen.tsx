@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Boxes,
@@ -10,14 +10,10 @@ import {
   CloudSun,
   FileSpreadsheet,
   FlaskConical,
-  Globe,
   Leaf,
-  Loader2,
   LogIn,
   Package,
-  Plus,
   QrCode,
-  Search,
   Settings,
   ShieldAlert,
   Sparkles,
@@ -26,26 +22,10 @@ import {
   Upload,
   Users,
   Wind,
-  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { searchAgronomyOnline } from '../services/agronomyApi';
-import {
-  BRAND_LOGO_URL,
-  createId,
-  formatCurrency,
-  getExpiryStatus,
-  type OnlineAgronomyResult,
-  type Product,
-} from '../types/models';
-import { ModalSheet } from '../components/ui/CommonUI';
+import { BRAND_LOGO_URL, getExpiryStatus } from '../types/models';
 import { PWAInstallButton } from '../components/PWAInstallButton';
-import {
-  SUGGESTED_AGRO_PRODUCTS,
-  SUGGESTED_COMPOSITIONS,
-  SUGGESTED_CROPS,
-  SUGGESTED_PESTS_DISEASES,
-} from '../data/agroSuggestions';
 
 interface HomeScreenProps {
   onQuickPhotoSelected: (file: File) => void;
@@ -71,14 +51,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
     cloudSyncStatus,
     signInWithGoogle,
     navigate,
-    saveProduct,
-    showToast,
   } = useApp();
 
-  const [query, setQuery] = useState('');
-  const [onlineLoading, setOnlineLoading] = useState(false);
-  const [onlineResult, setOnlineResult] = useState<OnlineAgronomyResult | null>(null);
-  const [onlineError, setOnlineError] = useState<string | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
   const activeLogoUrl = shopProfile.shopLogo || BRAND_LOGO_URL;
 
@@ -88,146 +62,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
-
-  const trimmedQuery = query.trim().toLowerCase();
-
-  const localMatches = useMemo(() => {
-    if (!trimmedQuery) return null;
-    const prod = products
-      .filter(
-        (p) =>
-          p.tradeName.toLowerCase().includes(trimmedQuery) ||
-          p.company.toLowerCase().includes(trimmedQuery) ||
-          p.chemicalComposition.toLowerCase().includes(trimmedQuery) ||
-          p.category.toLowerCase().includes(trimmedQuery) ||
-          p.barcode.toLowerCase().includes(trimmedQuery)
-      )
-      .slice(0, 5);
-    const cust = customers
-      .filter(
-        (c) =>
-          c.name.toLowerCase().includes(trimmedQuery) ||
-          c.phoneNumber.toLowerCase().includes(trimmedQuery) ||
-          c.village.toLowerCase().includes(trimmedQuery)
-      )
-      .slice(0, 4);
-    const comb = combinations
-      .filter(
-        (m) =>
-          m.productNames.toLowerCase().includes(trimmedQuery) ||
-          m.chemicalComposition.toLowerCase().includes(trimmedQuery) ||
-          m.targetPestOrDisease.toLowerCase().includes(trimmedQuery)
-      )
-      .slice(0, 4);
-    const crp = crops
-      .filter(
-        (c) =>
-          c.name.toLowerCase().includes(trimmedQuery) ||
-          c.scientificName.toLowerCase().includes(trimmedQuery)
-      )
-      .slice(0, 3);
-    const pst = pests
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(trimmedQuery) ||
-          p.affectedCrops.toLowerCase().includes(trimmedQuery) ||
-          p.symptoms.toLowerCase().includes(trimmedQuery)
-      )
-      .slice(0, 3);
-
-    return {
-      products: prod,
-      customers: cust,
-      combinations: comb,
-      crops: crp,
-      pests: pst,
-      total: prod.length + cust.length + comb.length + crp.length + pst.length,
-    };
-  }, [trimmedQuery, products, customers, combinations, crops, pests]);
-
-  const topicSuggestions = useMemo(() => {
-    if (!trimmedQuery) return [];
-    const results: { label: string; kind: string; queryText: string }[] = [];
-    const seen = new Set<string>();
-    const add = (label: string, kind: string, queryText = label) => {
-      const k = label.toLowerCase();
-      if (seen.has(k) || k === trimmedQuery) return;
-      seen.add(k);
-      results.push({ label, kind, queryText });
-    };
-
-    for (const p of SUGGESTED_AGRO_PRODUCTS) {
-      if (
-        p.tradeName.toLowerCase().includes(trimmedQuery) ||
-        p.chemicalComposition.toLowerCase().includes(trimmedQuery) ||
-        p.company.toLowerCase().includes(trimmedQuery) ||
-        p.category.toLowerCase().includes(trimmedQuery)
-      ) {
-        add(`${p.tradeName} (${p.company})`, p.category, p.tradeName);
-      }
-      if (results.length >= 6) break;
-    }
-    for (const comp of SUGGESTED_COMPOSITIONS) {
-      if (comp.toLowerCase().includes(trimmedQuery)) {
-        add(comp, 'Chemical');
-      }
-      if (results.length >= 10) break;
-    }
-    for (const pest of SUGGESTED_PESTS_DISEASES) {
-      if (pest.toLowerCase().includes(trimmedQuery)) {
-        add(pest, 'Pest/Disease');
-      }
-      if (results.length >= 13) break;
-    }
-    for (const crop of SUGGESTED_CROPS) {
-      if (crop.toLowerCase().includes(trimmedQuery)) {
-        add(crop, 'Crop');
-      }
-      if (results.length >= 16) break;
-    }
-    return results.slice(0, 8);
-  }, [trimmedQuery]);
-
-  const handleOnlineSearch = async () => {
-    const q = query.trim();
-    if (!q) return;
-    setOnlineLoading(true);
-    setOnlineError(null);
-    setOnlineResult(null);
-    try {
-      const res = await searchAgronomyOnline(q);
-      setOnlineResult(res);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Online search failed.';
-      setOnlineError(msg);
-      showToast(msg, 'error');
-    } finally {
-      setOnlineLoading(false);
-    }
-  };
-
-  const handleAddOnlineProduct = async () => {
-    if (!onlineResult) return;
-    const now = Date.now();
-    const newProduct: Product = {
-      id: createId('prod'),
-      tradeName: onlineResult.title,
-      company: onlineResult.company,
-      category: onlineResult.category,
-      chemicalComposition: onlineResult.chemicalComposition,
-      dosage: onlineResult.dosagePerLitre || onlineResult.dosagePerAcre,
-      purchasePrice: 0,
-      sellingPrice: 0,
-      stockQuantity: 0,
-      expiryDate: '',
-      barcode: '',
-      createdAtMillis: now,
-      updatedAtMillis: now,
-    };
-    await saveProduct(newProduct);
-    setOnlineResult(null);
-    setQuery('');
-  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -458,216 +292,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
         </div>
       </section>
 
-      {/* 2) Quick Search Row */}
-      <section className="space-y-2.5">
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 app-text-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && query.trim()) {
-                  handleOnlineSearch();
-                }
-              }}
-              placeholder="Quick search shop or look up online..."
-              className="w-full min-h-[48px] pl-10 pr-10 rounded-2xl app-surface border app-border text-sm focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setOnlineResult(null);
-                  setOnlineError(null);
-                }}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl app-text-muted"
-                aria-label="Clear search"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => navigate('qr')}
-            className="min-h-[48px] min-w-[48px] rounded-2xl app-surface border app-border flex items-center justify-center app-primary-text active:scale-95 transition shrink-0"
-            aria-label="Open QR Scanner"
-            title="QR Stock & Billing Scanner"
-          >
-            <QrCode className="w-5 h-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('disease-scanner')}
-            className="min-h-[48px] min-w-[48px] rounded-2xl app-primary-bg flex items-center justify-center active:scale-95 transition shrink-0"
-            aria-label="Open Crop Disease Camera"
-            title="Crop Disease & Pest Photo Scanner"
-          >
-            <Camera className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Live Local Results + Online Agronomy Search Action */}
-        {trimmedQuery && localMatches && (
-          <div className="rounded-2xl app-surface border app-border p-3.5 space-y-3 shadow-sm">
-            <button
-              type="button"
-              onClick={handleOnlineSearch}
-              disabled={onlineLoading}
-              className="w-full min-h-[48px] px-4 rounded-xl app-primary-bg font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition disabled:opacity-60"
-            >
-              {onlineLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Globe className="w-4 h-4" />
-              )}
-              <span className="truncate">
-                {onlineLoading ? 'Searching Indian agronomy...' : `Search Online for "${query.trim()}"`}
-              </span>
-            </button>
-
-            {onlineError && (
-              <div className="rounded-xl badge-danger p-3 text-xs font-medium">{onlineError}</div>
-            )}
-
-            {topicSuggestions.length > 0 && (
-              <div>
-                <p className="text-[11px] font-bold app-text-muted mb-1.5">
-                  Related Suggestions (Tap to fill)
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {topicSuggestions.map((s) => (
-                    <button
-                      key={`${s.kind}-${s.label}`}
-                      type="button"
-                      onClick={() => setQuery(s.queryText)}
-                      className="min-h-[34px] px-2.5 py-1 rounded-xl app-surface-variant border app-border text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition"
-                    >
-                      <span>{s.label}</span>
-                      <span className="text-[10px] app-text-muted">· {s.kind}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {localMatches.total === 0 ? (
-              <p className="text-xs app-text-muted text-center py-2">
-                No local records match &ldquo;{query.trim()}&rdquo; yet. Tap above to look up Indian agronomy info online.
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {localMatches.products.length > 0 && (
-                  <div>
-                    <p className="text-xs font-bold app-text-muted mb-1.5">Products ({localMatches.products.length})</p>
-                    <div className="divide-y divide-[var(--outline)]/50">
-                      {localMatches.products.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => navigate('products', { initialProductId: p.id })}
-                          className="w-full py-2.5 flex items-center justify-between gap-2 text-left hover:opacity-80"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold truncate">{p.tradeName}</p>
-                            <p className="text-xs app-text-muted truncate">
-                              {[p.company, p.chemicalComposition].filter(Boolean).join(' · ') || p.category}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="text-xs font-bold font-mono-num">{formatCurrency(p.sellingPrice)}</p>
-                            <p className="text-[11px] app-text-muted font-mono-num">Qty {p.stockQuantity}</p>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {localMatches.customers.length > 0 && (
-                  <div>
-                    <p className="text-xs font-bold app-text-muted mb-1.5">Customers ({localMatches.customers.length})</p>
-                    <div className="divide-y divide-[var(--outline)]/50">
-                      {localMatches.customers.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => navigate('customers')}
-                          className="w-full py-2.5 flex items-center justify-between gap-2 text-left"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold truncate">{c.name}</p>
-                            <p className="text-xs app-text-muted truncate">
-                              {[c.village, c.phoneNumber].filter(Boolean).join(' · ')}
-                            </p>
-                          </div>
-                          <ChevronRight className="w-4 h-4 app-text-muted shrink-0" />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {localMatches.combinations.length > 0 && (
-                  <div>
-                    <p className="text-xs font-bold app-text-muted mb-1.5">Chemical Mixes ({localMatches.combinations.length})</p>
-                    <div className="divide-y divide-[var(--outline)]/50">
-                      {localMatches.combinations.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => navigate('chemical-mixes')}
-                          className="w-full py-2.5 flex items-center justify-between gap-2 text-left"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold truncate">{m.productNames}</p>
-                            <p className="text-xs app-text-muted truncate">
-                              {[m.targetPestOrDisease, m.dosagePerLitre].filter(Boolean).join(' · ')}
-                            </p>
-                          </div>
-                          <ChevronRight className="w-4 h-4 app-text-muted shrink-0" />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {(localMatches.crops.length > 0 || localMatches.pests.length > 0) && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {localMatches.crops.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => navigate('crops')}
-                        className="text-xs font-medium px-3 py-1.5 rounded-xl app-surface-variant border app-border"
-                      >
-                        Crop: {c.name}
-                      </button>
-                    ))}
-                    {localMatches.pests.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => navigate('pests')}
-                        className="text-xs font-medium px-3 py-1.5 rounded-xl app-surface-variant border app-border"
-                      >
-                        {p.recordType}: {p.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* 3) Live Weather-Aware Spray Advisory Banner */}
+      {/* 2) Live Weather-Aware Spray Advisory Banner */}
       <button
         type="button"
         onClick={() => navigate('weather')}
@@ -907,62 +532,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
       <div className="sm:hidden pt-1">
         <PWAInstallButton />
       </div>
-
-      {/* Online Agronomy Result Modal */}
-      <ModalSheet
-        open={!!onlineResult}
-        onClose={() => setOnlineResult(null)}
-        title={onlineResult?.title || 'Online Agronomy Info'}
-        subtitle={onlineResult ? `${onlineResult.company} · ${onlineResult.category}` : undefined}
-      >
-        {onlineResult && (
-          <div className="space-y-4 text-sm">
-            <div className="rounded-2xl app-surface-variant p-3.5 space-y-2">
-              <div className="flex justify-between gap-2">
-                <span className="text-xs app-text-muted">Chemical Composition</span>
-                <span className="font-semibold text-right">{onlineResult.chemicalComposition || '—'}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-xs app-text-muted">Dosage / Litre</span>
-                <span className="font-semibold font-mono-num text-right">{onlineResult.dosagePerLitre || '—'}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-xs app-text-muted">Dosage / Acre</span>
-                <span className="font-semibold font-mono-num text-right">{onlineResult.dosagePerAcre || '—'}</span>
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold app-text-muted mb-1">Target Pests / Diseases</p>
-              <p>{onlineResult.targetPestsOrDiseases}</p>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold app-text-muted mb-1">Compatible Crops</p>
-              <p>{onlineResult.compatibleCrops}</p>
-            </div>
-
-            <div>
-              <p className="text-xs font-bold app-text-muted mb-1">Agronomy Summary</p>
-              <p className="leading-relaxed">{onlineResult.summary}</p>
-            </div>
-
-            <div className="rounded-2xl badge-warning p-3.5 text-xs leading-relaxed">
-              <p className="font-bold mb-1">Safety & PHI Notes</p>
-              <p>{onlineResult.safetyNotes}</p>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleAddOnlineProduct}
-              className="w-full min-h-[48px] rounded-2xl app-primary-bg font-semibold text-sm flex items-center justify-center gap-2"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add to Shop Products</span>
-            </button>
-          </div>
-        )}
-      </ModalSheet>
     </div>
   );
 };
