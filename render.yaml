@@ -3,13 +3,13 @@ services:
     name: bhoomi-agro-traders
     runtime: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build
-    startCommand: npm start
+    buildCommand: npm install --include=dev --legacy-peer-deps && npm run build
+    startCommand: npx tsx server.ts
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: 22
+        value: 22.14.0
       - key: GEMINI_API_KEY
         sync: false
