@@ -1,0 +1,151 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg: #FAF5EB;
+  --surface: #FFFBF2;
+  --surface-variant: #F3EBDC;
+  --outline: #D9CCB4;
+  --primary: #129447;
+  --primary-text: #FFFFFF;
+  --text: #1F1B16;
+  --text-muted: #635B50;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* iPhone safe area support */
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.mb-nav-safe {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom));
+}
+
+/* Custom theme-driven utility classes */
+.app-bg {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+.app-surface {
+  background-color: var(--surface);
+  color: var(--text);
+  border-color: var(--outline);
+}
+
+.app-surface-variant {
+  background-color: var(--surface-variant);
+  color: var(--text);
+  border-color: var(--outline);
+}
+
+.app-border {
+  border-color: var(--outline);
+}
+
+.app-text-muted {
+  color: var(--text-muted);
+}
+
+.app-primary-bg {
+  background-color: var(--primary);
+  color: var(--primary-text);
+}
+
+.app-primary-text {
+  color: var(--primary);
+}
+
+/* Semantic badges (exact requested colors) */
+.badge-success {
+  background-color: #DCFCE7;
+  color: #15803D;
+}
+
+.badge-warning {
+  background-color: #FEF3C7;
+  color: #D97706;
+}
+
+.badge-danger {
+  background-color: #FEE2E2;
+  color: #DC2626;
+}
+
+.badge-info {
+  background-color: #DBEAFE;
+  color: #1D4ED8;
+}
+
+/* Clean scrollbars */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Print formatting for A4 & Thermal 58mm/80mm Combination Tables and Receipts */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #bhoomi-print-area,
+  #bhoomi-print-area * {
+    visibility: visible;
+  }
+  #bhoomi-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  #bhoomi-print-area.thermal-58 {
+    width: 58mm !important;
+    font-size: 9px !important;
+  }
+  #bhoomi-print-area.thermal-80 {
+    width: 80mm !important;
+    font-size: 10px !important;
+  }
+  #bhoomi-print-area.a4-sheet {
+    width: 100% !important;
+    font-size: 11px !important;
+  }
+}

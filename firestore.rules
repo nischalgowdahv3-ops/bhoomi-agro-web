@@ -1,0 +1,254 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything not explicitly matched
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function optStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function optNum(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is int || data[field] is float);
+    }
+
+    function optIdField(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is int) || (data[field] is string && data[field].size() <= 128);
+    }
+
+    function isValidUserRoot(data) {
+      return data.keys().size() <= 20
+        && optStr(data, 'email', 200)
+        && optStr(data, 'displayName', 160)
+        && optStr(data, 'shopName', 200)
+        && optNum(data, 'lastSyncedAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidShopMeta(data) {
+      return data.keys().size() <= 30
+        && optIdField(data, 'id')
+        && optStr(data, 'ownerName', 160)
+        && optStr(data, 'shopName', 200)
+        && optStr(data, 'shopPhone', 50)
+        && optStr(data, 'shopAddress', 600)
+        && optStr(data, 'licenseInfo', 240)
+        && optNum(data, 'lowStockThreshold')
+        && optNum(data, 'expiryWarningDays')
+        && optStr(data, 'theme', 60)
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optStr(data, 'customerId', 80)
+        && optStr(data, 'name', 200)
+        && optStr(data, 'phoneNumber', 50)
+        && optStr(data, 'alternatePhone', 50)
+        && optStr(data, 'address', 600)
+        && optStr(data, 'village', 160)
+        && optStr(data, 'taluk', 160)
+        && optStr(data, 'district', 160)
+        && optStr(data, 'pinCode', 32)
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidProduct(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optStr(data, 'tradeName', 240)
+        && optStr(data, 'company', 180)
+        && optStr(data, 'category', 80)
+        && optStr(data, 'chemicalComposition', 400)
+        && optStr(data, 'dosage', 160)
+        && optNum(data, 'purchasePrice')
+        && optNum(data, 'sellingPrice')
+        && optNum(data, 'stockQuantity')
+        && optStr(data, 'expiryDate', 40)
+        && optStr(data, 'barcode', 120)
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidCrop(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optStr(data, 'name', 180)
+        && optStr(data, 'scientificName', 200)
+        && optStr(data, 'season', 60)
+        && optNum(data, 'durationDays')
+        && optStr(data, 'soilType', 300)
+        && optStr(data, 'stageNotes', 3000)
+        && optStr(data, 'winterDiseases', 1500)
+        && optStr(data, 'summerDiseases', 1500)
+        && optStr(data, 'monsoonDiseases', 1500)
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidPest(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optStr(data, 'name', 200)
+        && optStr(data, 'recordType', 60)
+        && optStr(data, 'affectedCrops', 600)
+        && optStr(data, 'symptoms', 3000)
+        && optStr(data, 'recommendedControl', 4000)
+        && optStr(data, 'severity', 40)
+        && (!('imagePaths' in data) || data.imagePaths == null || (data.imagePaths is list && data.imagePaths.size() <= 10) || (data.imagePaths is string && data.imagePaths.size() <= 500000))
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidCombination(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optStr(data, 'productNames', 400)
+        && optStr(data, 'chemicalComposition', 600)
+        && optStr(data, 'targetPestOrDisease', 400)
+        && optStr(data, 'dosagePerLitre', 160)
+        && optStr(data, 'dosagePerAcre', 160)
+        && optStr(data, 'notes', 3000)
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidCombinationTable(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optIdField(data, 'cropId')
+        && optStr(data, 'cropName', 180)
+        && optStr(data, 'diseaseName', 200)
+        && (!('rowLabels' in data) || data.rowLabels == null || (data.rowLabels is list && data.rowLabels.size() <= 30) || (data.rowLabels is string && data.rowLabels.size() <= 4000))
+        && (!('columnHeaders' in data) || data.columnHeaders == null || (data.columnHeaders is list && data.columnHeaders.size() <= 50) || (data.columnHeaders is string && data.columnHeaders.size() <= 6000))
+        && optStr(data, 'cellsJson', 100000)
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidSpraySchedule(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optStr(data, 'farmerName', 200)
+        && optStr(data, 'farmerPhone', 50)
+        && optStr(data, 'cropName', 180)
+        && optStr(data, 'diseaseOrPest', 300)
+        && optStr(data, 'productsUsed', 1000)
+        && optNum(data, 'areaAcres')
+        && optNum(data, 'sprayDateMillis')
+        && optNum(data, 'repeatIntervalDays')
+        && optNum(data, 'nextSprayDateMillis')
+        && optNum(data, 'phiDays')
+        && optNum(data, 'safeHarvestDateMillis')
+        && (!('status' in data) || data.status in ['SCHEDULED', 'COMPLETED'])
+        && optStr(data, 'notes', 2000)
+        && optNum(data, 'createdAtMillis')
+        && optNum(data, 'updatedAtMillis');
+    }
+
+    function isValidStockLog(data) {
+      return data.keys().size() <= 25
+        && optIdField(data, 'id')
+        && optIdField(data, 'productId')
+        && optStr(data, 'productName', 240)
+        && (!('movementType' in data) || data.movementType in ['STOCK_IN', 'STOCK_OUT', 'ADJUSTMENT'])
+        && optNum(data, 'quantityDelta')
+        && optNum(data, 'previousQuantity')
+        && optNum(data, 'newQuantity')
+        && optStr(data, 'reason', 600)
+        && optStr(data, 'performedByEmail', 200)
+        && optNum(data, 'createdAtMillis');
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow create, update: if isVerifiedOwner(userId) && isValidId(userId) && isValidUserRoot(incoming());
+
+      match /shopMeta/{docId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(docId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(docId) && isValidShopMeta(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(docId);
+      }
+
+      match /customers/{customerId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(customerId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(customerId) && isValidCustomer(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(customerId);
+      }
+
+      match /products/{productId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(productId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(productId) && isValidProduct(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(productId);
+      }
+
+      match /crops/{cropId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(cropId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(cropId) && isValidCrop(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(cropId);
+      }
+
+      match /pests/{pestId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(pestId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(pestId) && isValidPest(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(pestId);
+      }
+
+      match /combinations/{combinationId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(combinationId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(combinationId) && isValidCombination(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(combinationId);
+      }
+
+      match /combinationTables/{tableId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(tableId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(tableId) && isValidCombinationTable(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(tableId);
+      }
+
+      match /spraySchedules/{scheduleId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(scheduleId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(scheduleId) && isValidSpraySchedule(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(scheduleId);
+      }
+
+      match /stockLogs/{logId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(logId);
+        allow list: if isVerifiedOwner(userId);
+        allow create, update: if isVerifiedOwner(userId) && isValidId(logId) && isValidStockLog(incoming());
+        allow delete: if isVerifiedOwner(userId) && isValidId(logId);
+      }
+    }
+  }
+}

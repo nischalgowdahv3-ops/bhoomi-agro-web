@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "ShopMeta": {
+      "title": "ShopMeta",
+      "description": "Shop profile, preferences, and weather location metadata scoped to the owner user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "shopName": { "type": "string", "maxLength": 160 },
+        "shopPhone": { "type": "string", "maxLength": 40 },
+        "shopAddress": { "type": "string", "maxLength": 500 },
+        "licenseInfo": { "type": "string", "maxLength": 200 },
+        "lowStockThreshold": { "type": "number" },
+        "expiryWarningDays": { "type": "number" },
+        "theme": { "type": "string", "maxLength": 40 },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      }
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Farmer or buyer directory record belonging to the shop owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 160 },
+        "phoneNumber": { "type": "string", "maxLength": 40 },
+        "alternatePhone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 500 },
+        "village": { "type": "string", "maxLength": 120 },
+        "taluk": { "type": "string", "maxLength": 120 },
+        "district": { "type": "string", "maxLength": 120 },
+        "pinCode": { "type": "string", "maxLength": 20 },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["name"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Agrochemical, fertilizer, seed, or organic product inventory item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "tradeName": { "type": "string", "maxLength": 200 },
+        "company": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 60 },
+        "chemicalComposition": { "type": "string", "maxLength": 300 },
+        "dosage": { "type": "string", "maxLength": 120 },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "stockQuantity": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 32 },
+        "barcode": { "type": "string", "maxLength": 80 },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["tradeName"]
+    },
+    "Crop": {
+      "title": "Crop",
+      "description": "Crop guidance and seasonal disease reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "scientificName": { "type": "string", "maxLength": 160 },
+        "season": { "type": "string", "maxLength": 40 },
+        "durationDays": { "type": "number" },
+        "soilType": { "type": "string", "maxLength": 200 },
+        "stageNotes": { "type": "string", "maxLength": 2000 },
+        "winterDiseases": { "type": "string", "maxLength": 1000 },
+        "summerDiseases": { "type": "string", "maxLength": 1000 },
+        "monsoonDiseases": { "type": "string", "maxLength": 1000 },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["name"]
+    },
+    "PestDisease": {
+      "title": "PestDisease",
+      "description": "Pest, disease, weed, or nutrient deficiency record with symptoms and recommended control.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "recordType": { "type": "string", "maxLength": 40 },
+        "affectedCrops": { "type": "string", "maxLength": 400 },
+        "symptoms": { "type": "string", "maxLength": 2000 },
+        "recommendedControl": { "type": "string", "maxLength": 3000 },
+        "severity": { "type": "string", "maxLength": 32 },
+        "imagePaths": { "type": "array" },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["name"]
+    },
+    "ChemicalCombination": {
+      "title": "ChemicalCombination",
+      "description": "Saved chemical mix dosage guide per litre and per acre.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "productNames": { "type": "string", "maxLength": 300 },
+        "chemicalComposition": { "type": "string", "maxLength": 400 },
+        "targetPestOrDisease": { "type": "string", "maxLength": 300 },
+        "dosagePerLitre": { "type": "string", "maxLength": 120 },
+        "dosagePerAcre": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["productNames"]
+    },
+    "CombinationTableRecord": {
+      "title": "CombinationTableRecord",
+      "description": "Crop and disease interactive combination spray grid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cropId": { "type": "string", "maxLength": 128 },
+        "cropName": { "type": "string", "maxLength": 140 },
+        "diseaseName": { "type": "string", "maxLength": 160 },
+        "rowLabels": { "type": "array" },
+        "columnHeaders": { "type": "array" },
+        "cellsJson": { "type": "string", "maxLength": 50000 },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["cropName", "diseaseName"]
+    },
+    "SprayScheduleRecord": {
+      "title": "SprayScheduleRecord",
+      "description": "Farmer spray schedule and Pre-Harvest Interval (PHI) reminder.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "farmerName": { "type": "string", "maxLength": 160 },
+        "farmerPhone": { "type": "string", "maxLength": 40 },
+        "cropName": { "type": "string", "maxLength": 140 },
+        "diseaseOrPest": { "type": "string", "maxLength": 200 },
+        "productsUsed": { "type": "string", "maxLength": 600 },
+        "areaAcres": { "type": "number" },
+        "sprayDateMillis": { "type": "number" },
+        "repeatIntervalDays": { "type": "number" },
+        "nextSprayDateMillis": { "type": "number" },
+        "phiDays": { "type": "number" },
+        "safeHarvestDateMillis": { "type": "number" },
+        "status": { "type": "string", "enum": ["SCHEDULED", "COMPLETED"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAtMillis": { "type": "number" },
+        "updatedAtMillis": { "type": "number" }
+      },
+      "required": ["farmerName", "cropName"]
+    },
+    "StockLog": {
+      "title": "StockLog",
+      "description": "Immutable stock movement audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 200 },
+        "movementType": { "type": "string", "enum": ["STOCK_IN", "STOCK_OUT", "ADJUSTMENT"] },
+        "quantityDelta": { "type": "number" },
+        "previousQuantity": { "type": "number" },
+        "newQuantity": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 400 },
+        "performedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAtMillis": { "type": "number" }
+      },
+      "required": ["productId", "productName", "movementType"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/shopMeta/{docId}": {
+      "schema": { "$ref": "#/entities/ShopMeta" },
+      "description": "Owner shop profile, theme, and location metadata."
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Owner customer directory documents."
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Owner product inventory documents."
+    },
+    "/users/{userId}/crops/{cropId}": {
+      "schema": { "$ref": "#/entities/Crop" },
+      "description": "Owner crop guide documents."
+    },
+    "/users/{userId}/pests/{pestId}": {
+      "schema": { "$ref": "#/entities/PestDisease" },
+      "description": "Owner pest and disease reference documents."
+    },
+    "/users/{userId}/combinations/{combinationId}": {
+      "schema": { "$ref": "#/entities/ChemicalCombination" },
+      "description": "Owner saved chemical mix documents."
+    },
+    "/users/{userId}/combinationTables/{tableId}": {
+      "schema": { "$ref": "#/entities/CombinationTableRecord" },
+      "description": "Owner crop and disease combination table grids."
+    },
+    "/users/{userId}/spraySchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/SprayScheduleRecord" },
+      "description": "Owner farmer spray schedules and PHI reminders."
+    },
+    "/users/{userId}/stockLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StockLog" },
+      "description": "Owner stock movement audit log entries."
+    }
+  }
+}

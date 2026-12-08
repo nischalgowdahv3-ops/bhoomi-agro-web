@@ -1,0 +1,6 @@
+{
+  "name": "Bhoomi Agro Traders",
+  "description": "Mobile-first agricultural business, inventory, QR billing, spray advisory, and crop diagnostics PWA.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
