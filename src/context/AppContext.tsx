@@ -19,11 +19,19 @@ import {
 } from '../db/database';
 import { auth, googleProvider } from '../firebase';
 import {
+  atomicAdjustStockInCloud,
+  atomicCheckoutSaleInCloud,
+  fetchAllCloudCollections,
+  mergeByUpdatedMillis,
+  mergeStockLogsAppendOnly,
   pushManyDocsToCloud,
-  subscribeUserFirestore,
+  sanitizeFirestoreDocId,
+  subscribeRealtimeStockAndCounters,
   syncDeleteDoc,
   syncShopMetaToCloud,
   syncUpsertDoc,
+  upsertCounterPresence,
+  type SaleCheckoutItemInput,
   type SyncCollectionKey,
 } from '../services/firestoreSync';
 import { fetchWeatherAdvisory, type WeatherAdvisory } from '../services/weather';
@@ -38,6 +46,7 @@ import {
   type ChemicalCombination,
   type CloudBackupMeta,
   type CombinationTableRecord,
+  type CounterDevice,
   type Crop,
   type Customer,
   type FullShopBackup,
@@ -67,20 +76,107 @@ export interface RouteParams {
 
 export type CloudSyncStatus = 'signed_out' | 'connecting' | 'synced' | 'error';
 
+function detectDeviceEnvironment(): {
+  platform: 'ios-pwa' | 'web';
+  deviceModel: string;
+  defaultCounterName: string;
+} {
+  if (typeof navigator === 'undefined') {
+    return { platform: 'web', deviceModel: 'Web Browser', defaultCounterName: 'Web Counter' };
+  }
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone =
+    (typeof window !== 'undefined' &&
+      window.matchMedia?.('(display-mode: standalone)').matches) ||
+    Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+
+  if (isIOS) {
+    const isIpad = /iPad/.test(ua) || navigator.platform === 'MacIntel';
+    return {
+      platform: 'ios-pwa',
+      deviceModel: isIpad
+        ? isStandalone
+          ? 'iPad PWA'
+          : 'iPad Safari'
+        : isStandalone
+        ? 'iPhone PWA'
+        : 'iPhone Safari',
+      defaultCounterName: isIpad ? 'iPad Counter' : 'iPhone Counter',
+    };
+  }
+  if (/Android/i.test(ua)) {
+    return {
+      platform: 'web',
+      deviceModel: isStandalone ? 'Android Web PWA' : 'Android Browser',
+      defaultCounterName: 'Android Web Counter',
+    };
+  }
+  return {
+    platform: 'web',
+    deviceModel: /Mac/i.test(ua)
+      ? 'Mac Browser'
+      : /Windows/i.test(ua)
+      ? 'Windows Browser'
+      : 'Desktop Browser',
+    defaultCounterName: 'Web Counter',
+  };
+}
+
+function getOrCreateCounterDeviceId(platform: 'ios-pwa' | 'web'): string {
+  const key = 'bhoomi_counter_device_id';
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing && /^[a-zA-Z0-9_-]{4,128}$/.test(existing)) {
+      return existing;
+    }
+    const prefix = platform === 'ios-pwa' ? 'ios' : 'web';
+    const created = sanitizeFirestoreDocId(`${prefix}_${createId('ctr')}`, prefix);
+    localStorage.setItem(key, created);
+    return created;
+  } catch {
+    return sanitizeFirestoreDocId(`${platform}_${Date.now()}`, 'ctr');
+  }
+}
+
+function formatLatestStockSummary(log: StockLog | undefined): string | null {
+  if (!log) return null;
+  const reasonMatch = log.reason.match(/^\[([^\]]+)\]/);
+  const actor =
+    reasonMatch?.[1]?.trim() ||
+    (log.performedByEmail ? log.performedByEmail.split('@')[0] : 'Counter');
+  const deltaStr = log.quantityDelta > 0 ? `+${log.quantityDelta}` : String(log.quantityDelta);
+  return `${actor}: ${log.productName} (${deltaStr} → ${log.newQuantity})`;
+}
+
 interface AppContextValue {
   ready: boolean;
   route: AppRoute;
   routeParams: RouteParams;
   navigate: (route: AppRoute, params?: RouteParams) => void;
-  // Auth & Live Android Cloud Sync
+  // Auth & Live Multi-Counter Sync
   authReady: boolean;
   firebaseUser: User | null;
   cloudSyncStatus: CloudSyncStatus;
   cloudSyncError: string | null;
   lastSyncedMillis: number | null;
+  counters: CounterDevice[];
+  activeCounters: CounterDevice[];
+  counterDeviceId: string;
+  counterName: string;
+  counterPlatform: 'ios-pwa' | 'web';
+  latestStockSummary: string | null;
+  autoBackupEnabled: boolean;
   signInWithGoogle: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
+  updateCounterName: (name: string) => Promise<void>;
+  setAutoBackupEnabled: (enabled: boolean) => Promise<void>;
   pushLocalRecordsToCloud: () => Promise<void>;
+  backupAllToCloud: () => Promise<void>;
+  restoreAllFromCloud: () => Promise<void>;
+  twoWaySyncCloud: () => Promise<void>;
   // Data
   shopProfile: ShopProfile;
   weatherLocation: WeatherLocation;
@@ -118,6 +214,10 @@ interface AppContextValue {
     quantity: number,
     reason: string
   ) => Promise<Product | null>;
+  checkoutSaleCart: (
+    items: SaleCheckoutItemInput[],
+    customerName: string
+  ) => Promise<boolean>;
   saveCrop: (c: Crop) => Promise<void>;
   removeCrop: (id: string) => Promise<void>;
   savePest: (p: PestDisease) => Promise<void>;
@@ -144,17 +244,23 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const deviceEnv = useMemo(() => detectDeviceEnvironment(), []);
+  const counterDeviceId = useMemo(
+    () => getOrCreateCounterDeviceId(deviceEnv.platform),
+    [deviceEnv.platform]
+  );
+
   const [ready, setReady] = useState(false);
   const [route, setRoute] = useState<AppRoute>('home');
   const [routeParams, setRouteParams] = useState<RouteParams>({});
 
-  // Firebase Auth & Sync State
+  // Firebase Auth & Live Multi-Counter State
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('signed_out');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [lastSyncedMillis, setLastSyncedMillis] = useState<number | null>(null);
-  const shopMetaDocIdRef = useRef<string>('profile');
+  const [counters, setCounters] = useState<CounterDevice[]>([]);
 
   const [shopProfile, setShopProfile] = useState<ShopProfile>(DEFAULT_SHOP_PROFILE);
   const [weatherLocation, setWeatherLocation] = useState<WeatherLocation>(DEFAULT_WEATHER_LOCATION);
@@ -162,7 +268,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cloudMeta, setCloudMeta] = useState<CloudBackupMeta>({
     lastBackupMillis: null,
     accountEmail: '',
-    deviceLabel: 'This Device',
+    deviceLabel: deviceEnv.defaultCounterName,
+    autoBackup: true,
+    counterDeviceId,
   });
 
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -180,12 +288,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  const counterName =
+    cloudMeta.deviceLabel && cloudMeta.deviceLabel !== 'This Device'
+      ? cloudMeta.deviceLabel
+      : deviceEnv.defaultCounterName;
+  const autoBackupEnabled = cloudMeta.autoBackup !== false;
+
+  const counterNameRef = useRef(counterName);
+  useEffect(() => {
+    counterNameRef.current = counterName;
+  }, [counterName]);
+
   const showToast = useCallback((message: string, variant: ToastMessage['variant'] = 'success') => {
     const id = createId('toast');
     setToasts((prev) => [...prev.slice(-2), { id, message, variant }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
+    }, 3500);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -246,7 +365,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setShopProfile(data.shopProfile);
       setWeatherLocation(data.weatherLocation);
       setThemeState(data.theme);
-      setCloudMeta(data.cloudMeta);
+      setCloudMeta({
+        ...data.cloudMeta,
+        deviceLabel:
+          data.cloudMeta.deviceLabel && data.cloudMeta.deviceLabel !== 'This Device'
+            ? data.cloudMeta.deviceLabel
+            : deviceEnv.defaultCounterName,
+        autoBackup: data.cloudMeta.autoBackup !== false,
+        counterDeviceId,
+      });
       setCustomers(data.customers);
       setProducts(data.products);
       setCrops(data.crops);
@@ -277,72 +404,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         setCloudSyncStatus('signed_out');
         setCloudSyncError(null);
+        setCounters([]);
       }
     });
     return unsub;
   }, []);
 
-  // Real-time Firestore two-way sync across Android & Web when authenticated
   const uid = firebaseUser?.uid ?? null;
+
+  // Real-time multi-counter listeners (products, stockLogs, counters) + initial non-realtime pull + 60s counter heartbeat
   useEffect(() => {
     if (!authReady || !uid) return;
 
+    let disposed = false;
     setCloudSyncStatus('connecting');
     setCloudSyncError(null);
 
-    const unsubscribe = subscribeUserFirestore(uid, {
-      onShopMeta: (profile, metaDocId, syncedTheme, syncedWeather) => {
-        if (metaDocId) shopMetaDocIdRef.current = metaDocId;
-        if (profile) {
-          setShopProfile(profile);
-          saveMeta('shopProfile', profile).catch(() => {});
-        }
-        if (syncedTheme) {
-          setThemeState(syncedTheme);
-          saveMeta('theme', syncedTheme).catch(() => {});
-        }
-        if (syncedWeather) {
-          setWeatherLocation(syncedWeather);
-          saveMeta('weatherLocation', syncedWeather).catch(() => {});
-        }
-      },
-      onCustomers: (items) => {
-        setCustomers(items);
-        replaceCollectionRecords('customers', items).catch(() => {});
-      },
+    const unsubscribe = subscribeRealtimeStockAndCounters(uid, {
       onProducts: (items) => {
         setProducts(items);
         replaceCollectionRecords('products', items).catch(() => {});
-      },
-      onCrops: (items) => {
-        setCrops(items);
-        replaceCollectionRecords('crops', items).catch(() => {});
-      },
-      onPests: (items) => {
-        setPests(items);
-        replaceCollectionRecords('pests', items).catch(() => {});
-      },
-      onCombinations: (items) => {
-        setCombinations(items);
-        replaceCollectionRecords('combinations', items).catch(() => {});
-      },
-      onCombinationTables: (items) => {
-        setCombinationTables(items);
-        replaceCollectionRecords('combinationTables', items).catch(() => {});
-      },
-      onSpraySchedules: (items) => {
-        setSpraySchedules(items);
-        replaceCollectionRecords('spraySchedules', items).catch(() => {});
       },
       onStockLogs: (items) => {
         setStockLogs(items);
         replaceCollectionRecords('stockLogs', items).catch(() => {});
       },
+      onCounters: (items) => {
+        setCounters(items);
+      },
       onSyncActivity: () => {
-        const now = Date.now();
         setCloudSyncStatus('synced');
         setCloudSyncError(null);
-        setLastSyncedMillis(now);
+        setLastSyncedMillis(Date.now());
       },
       onSyncError: (errMsg) => {
         setCloudSyncStatus('error');
@@ -350,15 +443,100 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     });
 
-    return unsubscribe;
-  }, [authReady, uid]);
+    // Register counter ONLINE immediately and refresh every 60s
+    const sendHeartbeat = (status: 'ONLINE' | 'OFFLINE') => {
+      upsertCounterPresence(
+        uid,
+        counterDeviceId,
+        counterNameRef.current,
+        deviceEnv.deviceModel,
+        deviceEnv.platform,
+        status
+      ).catch((err) => {
+        if (status === 'ONLINE' && !disposed) {
+          setCloudSyncError(err instanceof Error ? err.message : 'Counter presence sync failed');
+        }
+      });
+    };
+
+    sendHeartbeat('ONLINE');
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        sendHeartbeat('ONLINE');
+      }
+    }, 60_000);
+
+    const onVisibility = () => {
+      sendHeartbeat(document.visibilityState === 'visible' ? 'ONLINE' : 'OFFLINE');
+    };
+    const onPageHide = () => {
+      sendHeartbeat('OFFLINE');
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
+    // One-time initial load of the remaining collections (shopMeta, customers, crops, pests, combinations, combinationTables, spraySchedules)
+    fetchAllCloudCollections(uid)
+      .then((snap) => {
+        if (disposed) return;
+        if (snap.shopProfile) {
+          setShopProfile((prev) => {
+            const mergedProfile: ShopProfile = {
+              ...snap.shopProfile!,
+              shopLogo: prev.shopLogo,
+            };
+            saveMeta('shopProfile', mergedProfile).catch(() => {});
+            return mergedProfile;
+          });
+        }
+        if (snap.customers.length > 0) {
+          setCustomers(snap.customers);
+          replaceCollectionRecords('customers', snap.customers).catch(() => {});
+        }
+        if (snap.crops.length > 0) {
+          setCrops(snap.crops);
+          replaceCollectionRecords('crops', snap.crops).catch(() => {});
+        }
+        if (snap.pests.length > 0) {
+          setPests(snap.pests);
+          replaceCollectionRecords('pests', snap.pests).catch(() => {});
+        }
+        if (snap.combinations.length > 0) {
+          setCombinations(snap.combinations);
+          replaceCollectionRecords('combinations', snap.combinations).catch(() => {});
+        }
+        if (snap.combinationTables.length > 0) {
+          setCombinationTables(snap.combinationTables);
+          replaceCollectionRecords('combinationTables', snap.combinationTables).catch(() => {});
+        }
+        if (snap.spraySchedules.length > 0) {
+          setSpraySchedules(snap.spraySchedules);
+          replaceCollectionRecords('spraySchedules', snap.spraySchedules).catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (!disposed) {
+          setCloudSyncStatus('error');
+          setCloudSyncError(err instanceof Error ? err.message : 'Initial cloud pull failed');
+        }
+      });
+
+    return () => {
+      disposed = true;
+      window.clearInterval(heartbeatTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      unsubscribe();
+    };
+  }, [authReady, uid, counterDeviceId, deviceEnv.deviceModel, deviceEnv.platform]);
 
   useEffect(() => {
     getRedirectResult(auth)
       .then((cred) => {
         if (cred?.user) {
           showToast(
-            `Signed in as ${cred.user.email || cred.user.displayName} — syncing with Android`
+            `Signed in as ${cred.user.email || cred.user.displayName} — live sync active`
           );
         }
       })
@@ -373,7 +551,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signInWithGoogle = useCallback(async () => {
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      showToast(`Signed in as ${cred.user.email || cred.user.displayName} — syncing with Android`);
+      showToast(`Signed in as ${cred.user.email || cred.user.displayName} — live sync active`);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -413,24 +591,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const signOutGoogle = useCallback(async () => {
     try {
+      if (uid) {
+        // Mark this counter OFFLINE before signing out
+        await upsertCounterPresence(
+          uid,
+          counterDeviceId,
+          counterNameRef.current,
+          deviceEnv.deviceModel,
+          deviceEnv.platform,
+          'OFFLINE'
+        ).catch(() => {});
+      }
       await signOut(auth);
       showToast('Signed out of Cloud Sync (local offline data kept)', 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Sign-out failed', 'error');
     }
-  }, [showToast]);
+  }, [uid, counterDeviceId, deviceEnv.deviceModel, deviceEnv.platform, showToast]);
 
-  const pushLocalRecordsToCloud = useCallback(async () => {
+  const updateCloudMeta = useCallback(async (meta: CloudBackupMeta) => {
+    setCloudMeta(meta);
+    await saveMeta('cloudMeta', meta);
+  }, []);
+
+  const updateCounterName = useCallback(
+    async (name: string) => {
+      const cleaned = name.trim().slice(0, 80) || deviceEnv.defaultCounterName;
+      const nextMeta: CloudBackupMeta = {
+        ...cloudMeta,
+        deviceLabel: cleaned,
+        counterDeviceId,
+      };
+      setCloudMeta(nextMeta);
+      await saveMeta('cloudMeta', nextMeta);
+      if (uid) {
+        try {
+          await upsertCounterPresence(
+            uid,
+            counterDeviceId,
+            cleaned,
+            deviceEnv.deviceModel,
+            deviceEnv.platform,
+            'ONLINE'
+          );
+        } catch (err) {
+          setCloudSyncError(err instanceof Error ? err.message : 'Counter update failed');
+        }
+      }
+      showToast(`Counter renamed to "${cleaned}"`);
+    },
+    [uid, cloudMeta, counterDeviceId, deviceEnv, showToast]
+  );
+
+  const setAutoBackupEnabled = useCallback(
+    async (enabled: boolean) => {
+      const nextMeta: CloudBackupMeta = { ...cloudMeta, autoBackup: enabled };
+      setCloudMeta(nextMeta);
+      await saveMeta('cloudMeta', nextMeta);
+      showToast(enabled ? 'Auto-Backup enabled' : 'Auto-Backup paused (manual sync only)', 'info');
+    },
+    [cloudMeta, showToast]
+  );
+
+  // Full 9-Collection Backup Now
+  const backupAllToCloud = useCallback(async () => {
     if (!uid) {
-      showToast('Sign in with Google first to sync with Android', 'info');
+      showToast('Sign in with Google first to back up to cloud', 'info');
       return;
     }
     try {
       await Promise.all([
-        syncShopMetaToCloud(uid, shopMetaDocIdRef.current, shopProfile, {
-          theme,
-          weatherLocation,
-        }),
+        syncShopMetaToCloud(uid, shopProfile, counterNameRef.current),
         pushManyDocsToCloud(uid, 'customers', customers),
         pushManyDocsToCloud(uid, 'products', products),
         pushManyDocsToCloud(uid, 'crops', crops),
@@ -442,15 +673,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
       const now = Date.now();
       setLastSyncedMillis(now);
-      showToast('All local shop records synced to Cloud');
+      setCloudSyncStatus('synced');
+      setCloudSyncError(null);
+      const nextMeta = { ...cloudMeta, lastBackupMillis: now };
+      setCloudMeta(nextMeta);
+      await saveMeta('cloudMeta', nextMeta);
+      showToast('Full 9-collection backup completed to Cloud');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Cloud sync failed', 'error');
+      const msg = err instanceof Error ? err.message : 'Cloud backup failed';
+      setCloudSyncStatus('error');
+      setCloudSyncError(msg);
+      showToast(msg, 'error');
     }
   }, [
     uid,
     shopProfile,
-    theme,
-    weatherLocation,
     customers,
     products,
     crops,
@@ -459,45 +696,188 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     combinationTables,
     spraySchedules,
     stockLogs,
+    cloudMeta,
+    showToast,
+  ]);
+
+  // Full 9-Collection Restore from Cloud
+  const restoreAllFromCloud = useCallback(async () => {
+    if (!uid) {
+      showToast('Sign in with Google first to restore from cloud', 'info');
+      return;
+    }
+    try {
+      const snap = await fetchAllCloudCollections(uid);
+      if (snap.shopProfile) {
+        const nextProfile: ShopProfile = { ...snap.shopProfile, shopLogo: shopProfile.shopLogo };
+        setShopProfile(nextProfile);
+        await saveMeta('shopProfile', nextProfile);
+      }
+      setCustomers(snap.customers);
+      setProducts(snap.products);
+      setCrops(snap.crops);
+      setPests(snap.pests);
+      setCombinations(snap.combinations);
+      setCombinationTables(snap.combinationTables);
+      setSpraySchedules(snap.spraySchedules);
+      setStockLogs(snap.stockLogs);
+
+      await Promise.all([
+        replaceCollectionRecords('customers', snap.customers),
+        replaceCollectionRecords('products', snap.products),
+        replaceCollectionRecords('crops', snap.crops),
+        replaceCollectionRecords('pests', snap.pests),
+        replaceCollectionRecords('combinations', snap.combinations),
+        replaceCollectionRecords('combinationTables', snap.combinationTables),
+        replaceCollectionRecords('spraySchedules', snap.spraySchedules),
+        replaceCollectionRecords('stockLogs', snap.stockLogs),
+      ]);
+
+      setLastSyncedMillis(Date.now());
+      setCloudSyncStatus('synced');
+      setCloudSyncError(null);
+      showToast(
+        `Restored ${snap.products.length} products, ${snap.customers.length} customers & all shop data from Cloud`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cloud restore failed';
+      setCloudSyncStatus('error');
+      setCloudSyncError(msg);
+      showToast(msg, 'error');
+    }
+  }, [uid, shopProfile.shopLogo, showToast]);
+
+  // Two-Way Sync (Merge newest-wins across all 9 collections + Backup newer local changes)
+  const twoWaySyncCloud = useCallback(async () => {
+    if (!uid) {
+      showToast('Sign in with Google first for Two-Way Sync', 'info');
+      return;
+    }
+    try {
+      const cloud = await fetchAllCloudCollections(uid);
+
+      const mCustomers = mergeByUpdatedMillis(customers, cloud.customers);
+      const mProducts = mergeByUpdatedMillis(products, cloud.products);
+      const mCrops = mergeByUpdatedMillis(crops, cloud.crops);
+      const mPests = mergeByUpdatedMillis(pests, cloud.pests);
+      const mCombinations = mergeByUpdatedMillis(combinations, cloud.combinations);
+      const mTables = mergeByUpdatedMillis(combinationTables, cloud.combinationTables);
+      const mSchedules = mergeByUpdatedMillis(spraySchedules, cloud.spraySchedules);
+      const mLogs = mergeStockLogsAppendOnly(stockLogs, cloud.stockLogs);
+
+      const mergedProfile: ShopProfile =
+        cloud.shopProfile && cloud.shopProfile.updatedAtMillis > shopProfile.updatedAtMillis
+          ? { ...cloud.shopProfile, shopLogo: shopProfile.shopLogo }
+          : shopProfile;
+
+      // Update local state & IndexedDB
+      setShopProfile(mergedProfile);
+      setCustomers(mCustomers.merged);
+      setProducts(mProducts.merged);
+      setCrops(mCrops.merged);
+      setPests(mPests.merged);
+      setCombinations(mCombinations.merged);
+      setCombinationTables(mTables.merged);
+      setSpraySchedules(
+        [...mSchedules.merged].sort((a, b) => a.nextSprayDateMillis - b.nextSprayDateMillis)
+      );
+      setStockLogs(mLogs.merged);
+
+      await Promise.all([
+        saveMeta('shopProfile', mergedProfile),
+        replaceCollectionRecords('customers', mCustomers.merged),
+        replaceCollectionRecords('products', mProducts.merged),
+        replaceCollectionRecords('crops', mCrops.merged),
+        replaceCollectionRecords('pests', mPests.merged),
+        replaceCollectionRecords('combinations', mCombinations.merged),
+        replaceCollectionRecords('combinationTables', mTables.merged),
+        replaceCollectionRecords('spraySchedules', mSchedules.merged),
+        replaceCollectionRecords('stockLogs', mLogs.merged),
+      ]);
+
+      // Push newer local changes + missing append-only logs to cloud
+      await Promise.all([
+        (!cloud.shopProfile || shopProfile.updatedAtMillis >= cloud.shopProfile.updatedAtMillis)
+          ? syncShopMetaToCloud(uid, mergedProfile, counterNameRef.current)
+          : Promise.resolve(),
+        pushManyDocsToCloud(uid, 'customers', mCustomers.localNewer),
+        pushManyDocsToCloud(uid, 'products', mProducts.localNewer),
+        pushManyDocsToCloud(uid, 'crops', mCrops.localNewer),
+        pushManyDocsToCloud(uid, 'pests', mPests.localNewer),
+        pushManyDocsToCloud(uid, 'combinations', mCombinations.localNewer),
+        pushManyDocsToCloud(uid, 'combinationTables', mTables.localNewer),
+        pushManyDocsToCloud(uid, 'spraySchedules', mSchedules.localNewer),
+        pushManyDocsToCloud(uid, 'stockLogs', mLogs.localMissingInCloud),
+      ]);
+
+      const now = Date.now();
+      setLastSyncedMillis(now);
+      setCloudSyncStatus('synced');
+      setCloudSyncError(null);
+      const nextMeta = { ...cloudMeta, lastBackupMillis: now };
+      setCloudMeta(nextMeta);
+      await saveMeta('cloudMeta', nextMeta);
+      showToast('Two-Way Sync Merge & Backup complete across all 9 collections');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Two-Way Sync failed';
+      setCloudSyncStatus('error');
+      setCloudSyncError(msg);
+      showToast(msg, 'error');
+    }
+  }, [
+    uid,
+    shopProfile,
+    customers,
+    products,
+    crops,
+    pests,
+    combinations,
+    combinationTables,
+    spraySchedules,
+    stockLogs,
+    cloudMeta,
     showToast,
   ]);
 
   const syncSafeWrite = useCallback(
-    async (col: SyncCollectionKey, docId: string, record: unknown) => {
+    async (col: SyncCollectionKey, docId: string, record: unknown, forceRealtime = false) => {
       if (!uid) return;
+      if (!forceRealtime && !autoBackupEnabled) return;
       try {
         await syncUpsertDoc(uid, col, docId, record);
+        setLastSyncedMillis(Date.now());
       } catch (err) {
-        setCloudSyncError(err instanceof Error ? err.message : 'Cloud write failed');
+        const msg = err instanceof Error ? err.message : 'Cloud write failed';
+        setCloudSyncStatus('error');
+        setCloudSyncError(msg);
       }
     },
-    [uid]
+    [uid, autoBackupEnabled]
   );
 
   const syncSafeDelete = useCallback(
-    async (col: SyncCollectionKey, docId: string) => {
+    async (col: SyncCollectionKey, docId: string, forceRealtime = false) => {
       if (!uid) return;
+      if (!forceRealtime && !autoBackupEnabled) return;
       try {
         await syncDeleteDoc(uid, col, docId);
+        setLastSyncedMillis(Date.now());
       } catch (err) {
-        setCloudSyncError(err instanceof Error ? err.message : 'Cloud delete failed');
+        const msg = err instanceof Error ? err.message : 'Cloud delete failed';
+        setCloudSyncStatus('error');
+        setCloudSyncError(msg);
       }
     },
-    [uid]
+    [uid, autoBackupEnabled]
   );
 
   const setTheme = useCallback(
     async (next: ThemeId) => {
       setThemeState(next);
       await saveMeta('theme', next);
-      if (uid) {
-        syncShopMetaToCloud(uid, shopMetaDocIdRef.current, shopProfile, { theme: next }).catch(
-          () => {}
-        );
-      }
       showToast(`Theme switched to ${next}`);
     },
-    [uid, shopProfile, showToast]
+    [showToast]
   );
 
   const updateShopProfile = useCallback(
@@ -505,48 +885,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updated = { ...profile, updatedAtMillis: Date.now() };
       setShopProfile(updated);
       await saveMeta('shopProfile', updated);
-      if (uid) {
+      if (uid && autoBackupEnabled) {
         try {
-          await syncShopMetaToCloud(uid, shopMetaDocIdRef.current, updated);
+          await syncShopMetaToCloud(uid, updated, counterNameRef.current);
+          setLastSyncedMillis(Date.now());
         } catch (err) {
+          setCloudSyncStatus('error');
           setCloudSyncError(err instanceof Error ? err.message : 'Shop profile cloud sync failed');
         }
       }
       showToast('Shop profile saved');
     },
-    [uid, showToast]
+    [uid, autoBackupEnabled, showToast]
   );
 
   const updateWeatherLocation = useCallback(
     async (loc: WeatherLocation) => {
       setWeatherLocation(loc);
       await saveMeta('weatherLocation', loc);
-      if (uid) {
-        syncShopMetaToCloud(uid, shopMetaDocIdRef.current, shopProfile, {
-          weatherLocation: loc,
-        }).catch(() => {});
-      }
       showToast(`Weather location set to ${loc.name}`);
       await refreshWeather(loc);
     },
-    [uid, shopProfile, refreshWeather, showToast]
+    [refreshWeather, showToast]
   );
-
-  const updateCloudMeta = useCallback(async (meta: CloudBackupMeta) => {
-    setCloudMeta(meta);
-    await saveMeta('cloudMeta', meta);
-  }, []);
 
   const saveCustomer = useCallback(
     async (c: Customer) => {
-      await putRecord('customers', c);
+      const safe: Customer = { ...c, id: sanitizeFirestoreDocId(c.id, 'cust') };
+      await putRecord('customers', safe);
       setCustomers((prev) => {
-        const exists = prev.some((x) => x.id === c.id);
-        const list = exists ? prev.map((x) => (x.id === c.id ? c : x)) : [c, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        const list = exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
         return list.sort((a, b) => b.updatedAtMillis - a.updatedAtMillis);
       });
-      await syncSafeWrite('customers', c.id, c);
-      showToast(`Customer "${c.name}" saved`);
+      await syncSafeWrite('customers', safe.id, safe);
+      showToast(`Customer "${safe.name}" saved`);
     },
     [syncSafeWrite, showToast]
   );
@@ -563,14 +936,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveProduct = useCallback(
     async (p: Product, silent = false) => {
-      await putRecord('products', p);
+      const safe: Product = { ...p, id: sanitizeFirestoreDocId(p.id, 'prod') };
+      await putRecord('products', safe);
       setProducts((prev) => {
-        const exists = prev.some((x) => x.id === p.id);
-        const list = exists ? prev.map((x) => (x.id === p.id ? p : x)) : [p, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        const list = exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
         return list.sort((a, b) => b.updatedAtMillis - a.updatedAtMillis);
       });
-      await syncSafeWrite('products', p.id, p);
-      if (!silent) showToast(`Product "${p.tradeName}" saved`);
+      // Always push product changes live when signed in for multi-counter accuracy
+      await syncSafeWrite('products', safe.id, safe, true);
+      if (!silent) showToast(`Product "${safe.tradeName}" saved`);
     },
     [syncSafeWrite, showToast]
   );
@@ -579,12 +954,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (id: string) => {
       await deleteRecord('products', id);
       setProducts((prev) => prev.filter((x) => x.id !== id));
-      await syncSafeDelete('products', id);
+      await syncSafeDelete('products', id, true);
       showToast('Product deleted', 'info');
     },
     [syncSafeDelete, showToast]
   );
 
+  // Atomic multi-counter stock adjustment (Firestore runTransaction when signed in)
   const adjustProductStock = useCallback(
     async (
       productId: string,
@@ -594,19 +970,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ): Promise<Product | null> => {
       const target = products.find((p) => p.id === productId);
       if (!target) return null;
+
+      const performer =
+        firebaseUser?.email || cloudMeta.accountEmail || shopProfile.ownerName || 'Shop Owner';
+
+      if (uid) {
+        try {
+          const { updatedProduct, stockLog } = await atomicAdjustStockInCloud(
+            uid,
+            target,
+            movementType,
+            quantity,
+            reason,
+            performer,
+            counterNameRef.current
+          );
+          await Promise.all([
+            putRecord('products', updatedProduct),
+            putRecord('stockLogs', stockLog),
+          ]);
+          setProducts((prev) => prev.map((x) => (x.id === updatedProduct.id ? updatedProduct : x)));
+          setStockLogs((prev) => [stockLog, ...prev.filter((l) => l.id !== stockLog.id)]);
+          setLastSyncedMillis(Date.now());
+          return updatedProduct;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Stock adjustment failed';
+          if (msg.startsWith('Insufficient live stock')) {
+            showToast(msg, 'error');
+            return null;
+          }
+          setCloudSyncStatus('error');
+          setCloudSyncError(msg);
+          showToast(msg, 'error');
+          return null;
+        }
+      }
+
+      // Offline-only local fallback
       const prevQty = target.stockQuantity;
       let newQty = prevQty;
       let delta = 0;
 
       if (movementType === 'STOCK_IN') {
-        delta = Math.abs(quantity);
+        delta = Math.round(Math.abs(quantity));
         newQty = prevQty + delta;
       } else if (movementType === 'STOCK_OUT') {
-        delta = -Math.abs(quantity);
-        newQty = Math.max(0, prevQty + delta);
-        delta = newQty - prevQty;
+        const reqOut = Math.round(Math.abs(quantity));
+        if (prevQty < reqOut) {
+          showToast(`Only ${prevQty} unit(s) of "${target.tradeName}" in stock.`, 'error');
+          return null;
+        }
+        delta = -reqOut;
+        newQty = prevQty - reqOut;
       } else {
-        newQty = Math.max(0, quantity);
+        newQty = Math.max(0, Math.round(quantity));
         delta = newQty - prevQty;
       }
 
@@ -617,41 +1034,120 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedAtMillis: now,
       };
       const log: StockLog = {
-        id: createId('log'),
+        id: sanitizeFirestoreDocId(createId('log'), 'log'),
         productId: target.id,
         productName: target.tradeName,
         movementType,
         quantityDelta: delta,
         previousQuantity: prevQty,
         newQuantity: newQty,
-        reason: reason.trim() || movementType.replace('_', ' '),
-        performedByEmail:
-          firebaseUser?.email || cloudMeta.accountEmail || shopProfile.ownerName || 'Shop Owner',
+        reason: `[${counterNameRef.current}] ${reason.trim() || movementType.replace('_', ' ')}`,
+        performedByEmail: performer,
         createdAtMillis: now,
       };
 
       await Promise.all([putRecord('products', updatedProduct), putRecord('stockLogs', log)]);
       setProducts((prev) => prev.map((x) => (x.id === productId ? updatedProduct : x)));
       setStockLogs((prev) => [log, ...prev]);
-
-      await Promise.all([
-        syncSafeWrite('products', updatedProduct.id, updatedProduct),
-        syncSafeWrite('stockLogs', log.id, log),
-      ]);
       return updatedProduct;
     },
-    [products, firebaseUser?.email, cloudMeta.accountEmail, shopProfile.ownerName, syncSafeWrite]
+    [uid, products, firebaseUser?.email, cloudMeta.accountEmail, shopProfile.ownerName, showToast]
+  );
+
+  // Atomic multi-item Customer Sale Bill checkout (prevents overselling across counters!)
+  const checkoutSaleCart = useCallback(
+    async (items: SaleCheckoutItemInput[], customerName: string): Promise<boolean> => {
+      if (!items.length) return false;
+      const performer =
+        firebaseUser?.email || cloudMeta.accountEmail || shopProfile.ownerName || 'Shop Owner';
+
+      if (uid) {
+        try {
+          const { updatedProducts, stockLogs: createdLogs } = await atomicCheckoutSaleInCloud(
+            uid,
+            items,
+            customerName,
+            performer,
+            counterNameRef.current
+          );
+          await Promise.all([
+            putManyRecords('products', updatedProducts),
+            putManyRecords('stockLogs', createdLogs),
+          ]);
+          const updatedMap = new Map(updatedProducts.map((p) => [p.id, p]));
+          setProducts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+          setStockLogs((prev) => {
+            const newIds = new Set(createdLogs.map((l) => l.id));
+            return [...createdLogs, ...prev.filter((l) => !newIds.has(l.id))];
+          });
+          setLastSyncedMillis(Date.now());
+          return true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Checkout failed';
+          if (!msg.startsWith('Oversell prevented')) {
+            setCloudSyncStatus('error');
+            setCloudSyncError(msg);
+          }
+          showToast(msg, 'error');
+          return false;
+        }
+      }
+
+      // Offline-only local checkout with oversell check
+      for (const item of items) {
+        const live = products.find((p) => p.id === item.product.id);
+        if (!live || live.stockQuantity < item.quantity) {
+          showToast(
+            `Oversell prevented: "${item.product.tradeName}" only has ${live?.stockQuantity ?? 0} in stock.`,
+            'error'
+          );
+          return false;
+        }
+      }
+
+      const now = Date.now();
+      const updatedProducts: Product[] = [];
+      const createdLogs: StockLog[] = [];
+      for (const item of items) {
+        const live = products.find((p) => p.id === item.product.id)!;
+        const newQty = live.stockQuantity - item.quantity;
+        updatedProducts.push({ ...live, stockQuantity: newQty, updatedAtMillis: now });
+        createdLogs.push({
+          id: sanitizeFirestoreDocId(createId('log'), 'log'),
+          productId: live.id,
+          productName: live.tradeName,
+          movementType: 'STOCK_OUT',
+          quantityDelta: -item.quantity,
+          previousQuantity: live.stockQuantity,
+          newQuantity: newQty,
+          reason: `[${counterNameRef.current}] Sale (${customerName})`,
+          performedByEmail: performer,
+          createdAtMillis: now,
+        });
+      }
+
+      await Promise.all([
+        putManyRecords('products', updatedProducts),
+        putManyRecords('stockLogs', createdLogs),
+      ]);
+      const updatedMap = new Map(updatedProducts.map((p) => [p.id, p]));
+      setProducts((prev) => prev.map((p) => updatedMap.get(p.id) || p));
+      setStockLogs((prev) => [...createdLogs, ...prev]);
+      return true;
+    },
+    [uid, products, firebaseUser?.email, cloudMeta.accountEmail, shopProfile.ownerName, showToast]
   );
 
   const saveCrop = useCallback(
     async (c: Crop) => {
-      await putRecord('crops', c);
+      const safe: Crop = { ...c, id: sanitizeFirestoreDocId(c.id, 'crop') };
+      await putRecord('crops', safe);
       setCrops((prev) => {
-        const exists = prev.some((x) => x.id === c.id);
-        return exists ? prev.map((x) => (x.id === c.id ? c : x)) : [c, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        return exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
       });
-      await syncSafeWrite('crops', c.id, c);
-      showToast(`Crop "${c.name}" saved`);
+      await syncSafeWrite('crops', safe.id, safe);
+      showToast(`Crop "${safe.name}" saved`);
     },
     [syncSafeWrite, showToast]
   );
@@ -668,13 +1164,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const savePest = useCallback(
     async (p: PestDisease) => {
-      await putRecord('pests', p);
+      const safe: PestDisease = { ...p, id: sanitizeFirestoreDocId(p.id, 'pest') };
+      await putRecord('pests', safe);
       setPests((prev) => {
-        const exists = prev.some((x) => x.id === p.id);
-        return exists ? prev.map((x) => (x.id === p.id ? p : x)) : [p, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        return exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
       });
-      await syncSafeWrite('pests', p.id, p);
-      showToast(`"${p.name}" saved to Pest & Disease database`);
+      await syncSafeWrite('pests', safe.id, safe);
+      showToast(`"${safe.name}" saved to Pest & Disease database`);
     },
     [syncSafeWrite, showToast]
   );
@@ -691,12 +1188,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveCombination = useCallback(
     async (c: ChemicalCombination) => {
-      await putRecord('combinations', c);
+      const safe: ChemicalCombination = { ...c, id: sanitizeFirestoreDocId(c.id, 'mix') };
+      await putRecord('combinations', safe);
       setCombinations((prev) => {
-        const exists = prev.some((x) => x.id === c.id);
-        return exists ? prev.map((x) => (x.id === c.id ? c : x)) : [c, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        return exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
       });
-      await syncSafeWrite('combinations', c.id, c);
+      await syncSafeWrite('combinations', safe.id, safe);
       showToast('Chemical mix saved');
     },
     [syncSafeWrite, showToast]
@@ -714,13 +1212,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveCombinationTable = useCallback(
     async (t: CombinationTableRecord) => {
-      await putRecord('combinationTables', t);
+      const safe: CombinationTableRecord = { ...t, id: sanitizeFirestoreDocId(t.id, 'tbl') };
+      await putRecord('combinationTables', safe);
       setCombinationTables((prev) => {
-        const exists = prev.some((x) => x.id === t.id);
-        return exists ? prev.map((x) => (x.id === t.id ? t : x)) : [t, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        return exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
       });
-      await syncSafeWrite('combinationTables', t.id, t);
-      showToast(`Combination table for ${t.cropName} — ${t.diseaseName} saved`);
+      await syncSafeWrite('combinationTables', safe.id, safe);
+      showToast(`Combination table for ${safe.cropName} — ${safe.diseaseName} saved`);
     },
     [syncSafeWrite, showToast]
   );
@@ -737,13 +1236,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const saveSpraySchedule = useCallback(
     async (s: SprayScheduleRecord) => {
-      await putRecord('spraySchedules', s);
+      const safe: SprayScheduleRecord = { ...s, id: sanitizeFirestoreDocId(s.id, 'sched') };
+      await putRecord('spraySchedules', safe);
       setSpraySchedules((prev) => {
-        const exists = prev.some((x) => x.id === s.id);
-        const list = exists ? prev.map((x) => (x.id === s.id ? s : x)) : [s, ...prev];
+        const exists = prev.some((x) => x.id === safe.id);
+        const list = exists ? prev.map((x) => (x.id === safe.id ? safe : x)) : [safe, ...prev];
         return list.sort((a, b) => a.nextSprayDateMillis - b.nextSprayDateMillis);
       });
-      await syncSafeWrite('spraySchedules', s.id, s);
+      await syncSafeWrite('spraySchedules', safe.id, safe);
       showToast('Spray schedule saved');
     },
     [syncSafeWrite, showToast]
@@ -766,34 +1266,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) => {
       if (!records.length) return;
       if (store === 'customers') {
-        const typed = records as Customer[];
+        const typed = (records as Customer[]).map((r) => ({
+          ...r,
+          id: sanitizeFirestoreDocId(r.id, 'cust'),
+        }));
         await putManyRecords('customers', typed);
         setCustomers((prev) => [...typed, ...prev]);
-        if (uid) await pushManyDocsToCloud(uid, 'customers', typed);
+        if (uid && autoBackupEnabled) await pushManyDocsToCloud(uid, 'customers', typed);
       } else if (store === 'products') {
-        const typed = records as Product[];
+        const typed = (records as Product[]).map((r) => ({
+          ...r,
+          id: sanitizeFirestoreDocId(r.id, 'prod'),
+        }));
         await putManyRecords('products', typed);
         setProducts((prev) => [...typed, ...prev]);
         if (uid) await pushManyDocsToCloud(uid, 'products', typed);
       } else if (store === 'crops') {
-        const typed = records as Crop[];
+        const typed = (records as Crop[]).map((r) => ({
+          ...r,
+          id: sanitizeFirestoreDocId(r.id, 'crop'),
+        }));
         await putManyRecords('crops', typed);
         setCrops((prev) => [...typed, ...prev]);
-        if (uid) await pushManyDocsToCloud(uid, 'crops', typed);
+        if (uid && autoBackupEnabled) await pushManyDocsToCloud(uid, 'crops', typed);
       } else if (store === 'pests') {
-        const typed = records as PestDisease[];
+        const typed = (records as PestDisease[]).map((r) => ({
+          ...r,
+          id: sanitizeFirestoreDocId(r.id, 'pest'),
+        }));
         await putManyRecords('pests', typed);
         setPests((prev) => [...typed, ...prev]);
-        if (uid) await pushManyDocsToCloud(uid, 'pests', typed);
+        if (uid && autoBackupEnabled) await pushManyDocsToCloud(uid, 'pests', typed);
       } else if (store === 'combinations') {
-        const typed = records as ChemicalCombination[];
+        const typed = (records as ChemicalCombination[]).map((r) => ({
+          ...r,
+          id: sanitizeFirestoreDocId(r.id, 'mix'),
+        }));
         await putManyRecords('combinations', typed);
         setCombinations((prev) => [...typed, ...prev]);
-        if (uid) await pushManyDocsToCloud(uid, 'combinations', typed);
+        if (uid && autoBackupEnabled) await pushManyDocsToCloud(uid, 'combinations', typed);
       }
       showToast(`Imported ${records.length} record${records.length === 1 ? '' : 's'} into ${store}`);
     },
-    [uid, showToast]
+    [uid, autoBackupEnabled, showToast]
   );
 
   const exportFullBackupObject = useCallback((): FullShopBackup => {
@@ -844,10 +1359,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (uid) {
         await Promise.all([
-          syncShopMetaToCloud(uid, shopMetaDocIdRef.current, reloaded.shopProfile, {
-            theme: reloaded.theme,
-            weatherLocation: reloaded.weatherLocation,
-          }),
+          syncShopMetaToCloud(uid, reloaded.shopProfile, counterNameRef.current),
           pushManyDocsToCloud(uid, 'customers', reloaded.customers),
           pushManyDocsToCloud(uid, 'products', reloaded.products),
           pushManyDocsToCloud(uid, 'crops', reloaded.crops),
@@ -875,6 +1387,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSpraySchedules([]);
     showToast('All local shop records cleared', 'info');
   }, [showToast]);
+
+  const activeCounters = useMemo(() => {
+    const now = Date.now();
+    return counters.filter(
+      (c) => c.status === 'ONLINE' && now - c.lastActiveMillis < 5 * 60_000
+    );
+  }, [counters]);
+
+  const latestStockSummary = useMemo(
+    () => formatLatestStockSummary(stockLogs[0]),
+    [stockLogs]
+  );
 
   const lowStockProducts = useMemo(
     () => products.filter((p) => p.stockQuantity <= shopProfile.lowStockThreshold),
@@ -908,9 +1432,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     cloudSyncStatus,
     cloudSyncError,
     lastSyncedMillis,
+    counters,
+    activeCounters,
+    counterDeviceId,
+    counterName,
+    counterPlatform: deviceEnv.platform,
+    latestStockSummary,
+    autoBackupEnabled,
     signInWithGoogle,
     signOutGoogle,
-    pushLocalRecordsToCloud,
+    updateCounterName,
+    setAutoBackupEnabled,
+    pushLocalRecordsToCloud: backupAllToCloud,
+    backupAllToCloud,
+    restoreAllFromCloud,
+    twoWaySyncCloud,
     shopProfile,
     weatherLocation,
     theme,
@@ -939,6 +1475,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     saveProduct,
     removeProduct,
     adjustProductStock,
+    checkoutSaleCart,
     saveCrop,
     removeCrop,
     savePest,

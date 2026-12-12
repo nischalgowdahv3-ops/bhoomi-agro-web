@@ -1,6 +1,7 @@
 import type {
   CropDiagnosisResult,
   OnlineAgronomyResult,
+  ProductLensResult,
   QrLookupResult,
 } from '../types/models';
 
@@ -55,5 +56,20 @@ export async function lookupQrProduct(rawPayload: string): Promise<QrLookupResul
   return parseApiResponse<QrLookupResult>(
     resp,
     'Could not extract product data from scanned QR code.'
+  );
+}
+
+export async function identifyProductLensPhoto(
+  imageBase64: string,
+  mimeType: string
+): Promise<ProductLensResult> {
+  const resp = await fetch('/api/agronomy/product-lens', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageBase64, mimeType }),
+  });
+  return parseApiResponse<ProductLensResult>(
+    resp,
+    'Could not identify agricultural product from image.'
   );
 }

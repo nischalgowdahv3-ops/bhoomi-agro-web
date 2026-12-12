@@ -347,6 +347,34 @@ export interface CloudBackupMeta {
   lastBackupMillis: number | null;
   accountEmail: string;
   deviceLabel: string;
+  autoBackup?: boolean;
+  counterDeviceId?: string;
+}
+
+export type CounterPlatform = 'ios-pwa' | 'web' | 'android';
+
+export interface CounterDevice {
+  id: string;
+  counterName: string;
+  deviceModel: string;
+  platform: CounterPlatform | string;
+  status: 'ONLINE' | 'OFFLINE';
+  lastActiveMillis: number;
+}
+
+export interface ProductLensResult {
+  isAgroProduct: boolean;
+  tradeName: string;
+  company: string;
+  category: ProductCategory;
+  chemicalComposition: string;
+  packSizeQuantity: string;
+  dosage: string;
+  mrpPrice: number;
+  expiryDate: string;
+  targetCropsAndPests: string;
+  keyHighlights: string[];
+  confidence: string;
 }
 
 export interface OnlineAgronomyResult {

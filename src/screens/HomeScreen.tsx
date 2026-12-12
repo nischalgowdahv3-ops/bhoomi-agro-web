@@ -26,6 +26,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { BRAND_LOGO_URL, getExpiryStatus } from '../types/models';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { LiveCounterStrip } from '../components/LiveCounterStrip';
 
 interface HomeScreenProps {
   onQuickPhotoSelected: (file: File) => void;
@@ -291,6 +292,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ onQuickPhotoSelected }) 
           </div>
         </div>
       </section>
+
+      {/* Live Multi-Counter Sync Strip */}
+      <LiveCounterStrip />
 
       {/* 2) Live Weather-Aware Spray Advisory Banner */}
       <button

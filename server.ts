@@ -76,7 +76,7 @@ async function generateAgronomyJson(
 ): Promise<Record<string, unknown>> {
   const attempts: { model: string; thinkingLevel: ThinkingLevel; delayBeforeMs: number }[] = [
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayBeforeMs: 0 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 300 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, delayBeforeMs: 300 },
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayBeforeMs: 900 },
   ];
 
@@ -111,6 +111,52 @@ async function generateAgronomyJson(
     }
   }
   throw lastError ?? new Error('Gemini API request failed.');
+}
+
+async function generateFastProductLensJson(
+  ai: GoogleGenAI,
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'],
+  responseSchema: Schema
+): Promise<Record<string, unknown>> {
+  const attempts: Array<{
+    model: string;
+    thinkingConfig: { thinkingBudget?: number; thinkingLevel?: ThinkingLevel };
+    delayBeforeMs: number;
+  }> = [
+    { model: 'gemini-2.5-flash', thinkingConfig: { thinkingBudget: 0 }, delayBeforeMs: 0 },
+    { model: 'gemini-4-hydrogen', thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }, delayBeforeMs: 200 },
+    { model: 'gemini-3.5-flash-lite', thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL }, delayBeforeMs: 400 },
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayBeforeMs > 0) {
+      await sleep(attempt.delayBeforeMs);
+    }
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema,
+          thinkingConfig: attempt.thinkingConfig,
+        },
+      });
+      const text = response.text ?? '';
+      if (!text.trim()) {
+        throw new Error('Empty response from Gemini model.');
+      }
+      return parseJsonResponseText(text);
+    } catch (err: unknown) {
+      lastError = err;
+      const errStr = err instanceof Error ? err.message : String(err);
+      if (/API_KEY_INVALID|API key not valid/i.test(errStr)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError ?? new Error('Product Lens identification failed.');
 }
 
 function isSafePublicUrl(raw: string): URL | null {
@@ -442,6 +488,109 @@ If a field cannot be determined with certainty, return an empty string (or 0 for
       });
     } catch (error: unknown) {
       return res.status(500).json({ error: formatGeminiError(error, 'Failed to extract product details from QR code.') });
+    }
+  });
+
+  // 4. Fast Product Lens Identification (Google / Amazon Lens-style Bottle/Pack Scanner)
+  app.post('/api/agronomy/product-lens', async (req: Request, res: Response) => {
+    try {
+      const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'image/jpeg';
+
+      if (!imageBase64) {
+        return res.status(400).json({ error: 'Image data is required for Product Lens.' });
+      }
+      const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
+      const safeMime = allowedMimes.includes(mimeType.toLowerCase()) ? mimeType : 'image/jpeg';
+
+      const ai = getGeminiClient();
+      const prompt = `You are a fast Indian agricultural retail product identifier (agrochemicals, pesticides, fungicides, herbicides, fertilizers, micronutrients, seeds, bio-organics).
+Inspect this photo of a bottle, pouch, box, label, or bag.
+Extract exact label details quickly and accurately:
+- isAgroProduct: true if this is an agricultural product, bottle, pouch, seed packet, or fertilizer; false otherwise.
+- tradeName: Brand/trade name (e.g. Coragen, Amistar Top, Confidor, Saaf, Roundup). Exclude pack size from tradeName.
+- company: Manufacturer / brand owner in India (e.g. FMC, Syngenta, Bayer, UPL, Corteva, BASF, Dhanuka).
+- category: Strictly one of: ${PRODUCT_CATEGORIES.join(', ')}.
+- chemicalComposition: Exact active technical ingredient + % + formulation (e.g. Chlorantraniliprole 18.5% SC, Azoxystrobin 11% + Tebuconazole 18.3% SC).
+- packSizeQuantity: Net volume/weight visible on pack (e.g. "150 ml", "250 ml", "1 L", "500 g", "1 kg") or "" if not visible.
+- dosage: Recommended Indian spray dosage (e.g. "0.3 ml/L" or "2 g/L").
+- mrpPrice: Numeric MRP in INR if printed on label, otherwise 0.
+- expiryDate: Expiry date formatted strictly as YYYY-MM-DD if visible, otherwise "".
+- targetCropsAndPests: Concise comma-separated crops & target pests/diseases.
+- keyHighlights: 2 to 4 short bullet highlights (mode of action, key benefit, rainfastness/PHI).
+- confidence: Confidence level e.g. "High (95%)", "Medium (78%)".`;
+
+      const parsed = await generateFastProductLensJson(
+        ai,
+        {
+          parts: [
+            {
+              inlineData: {
+                mimeType: safeMime,
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        {
+          type: Type.OBJECT,
+          properties: {
+            isAgroProduct: { type: Type.BOOLEAN },
+            tradeName: { type: Type.STRING },
+            company: { type: Type.STRING },
+            category: { type: Type.STRING },
+            chemicalComposition: { type: Type.STRING },
+            packSizeQuantity: { type: Type.STRING },
+            dosage: { type: Type.STRING },
+            mrpPrice: { type: Type.NUMBER },
+            expiryDate: { type: Type.STRING },
+            targetCropsAndPests: { type: Type.STRING },
+            keyHighlights: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            confidence: { type: Type.STRING },
+          },
+          required: [
+            'isAgroProduct',
+            'tradeName',
+            'company',
+            'category',
+            'chemicalComposition',
+            'packSizeQuantity',
+            'dosage',
+            'mrpPrice',
+            'expiryDate',
+            'targetCropsAndPests',
+            'keyHighlights',
+            'confidence',
+          ],
+        }
+      );
+
+      return res.json({
+        isAgroProduct: Boolean(parsed.isAgroProduct),
+        tradeName: String(parsed.tradeName || '').trim(),
+        company: String(parsed.company || '').trim(),
+        category: normalizeCategory(String(parsed.category || '')),
+        chemicalComposition: String(parsed.chemicalComposition || '').trim(),
+        packSizeQuantity: String(parsed.packSizeQuantity || '').trim(),
+        dosage: String(parsed.dosage || '').trim(),
+        mrpPrice: Math.max(0, Number(parsed.mrpPrice) || 0),
+        expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.expiryDate || '').trim())
+          ? String(parsed.expiryDate).trim()
+          : '',
+        targetCropsAndPests: String(parsed.targetCropsAndPests || '').trim(),
+        keyHighlights: Array.isArray(parsed.keyHighlights)
+          ? parsed.keyHighlights.map((x) => String(x)).filter(Boolean).slice(0, 5)
+          : [],
+        confidence: String(parsed.confidence || 'Medium'),
+      });
+    } catch (error: unknown) {
+      return res
+        .status(500)
+        .json({ error: formatGeminiError(error, 'Failed to identify product from photo.') });
     }
   });
 

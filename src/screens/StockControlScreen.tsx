@@ -9,6 +9,7 @@ import {
   type StockMovementType,
 } from '../types/models';
 import { EmptyStateCard, ModalSheet, PageHeader } from '../components/ui/CommonUI';
+import { LiveCounterStrip } from '../components/LiveCounterStrip';
 
 export const StockControlScreen: React.FC = () => {
   const {
@@ -77,6 +78,8 @@ export const StockControlScreen: React.FC = () => {
           </button>
         }
       />
+
+      <LiveCounterStrip />
 
       {/* Segmented Tabs */}
       <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl app-surface-variant border app-border">

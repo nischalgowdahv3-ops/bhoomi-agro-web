@@ -5,14 +5,18 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+const MANDATORY_FIRESTORE_DB_ID =
+  'ai-studio-android-bhoomiag-b0072b5e-f3f2-4193-866e-9f7b9972b9e4';
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'gen-lang-client-0641387114';
+export const FIRESTORE_DATABASE_ID =
+  firebaseConfig.firestoreDatabaseId || MANDATORY_FIRESTORE_DB_ID;
+
 // CRITICAL: Initialize Firestore explicitly with the Android app's named Database ID
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 
 export enum OperationType {
   CREATE = 'create',

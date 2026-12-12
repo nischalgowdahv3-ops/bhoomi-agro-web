@@ -17,6 +17,7 @@ import {
   ProductQrLabelModal,
 } from '../components/ui/CommonUI';
 import { SuggestionInput, type SuggestionOption } from '../components/ui/SuggestionInput';
+import { LiveCounterStrip } from '../components/LiveCounterStrip';
 import {
   SUGGESTED_AGRO_PRODUCTS,
   SUGGESTED_COMPANIES,
@@ -211,6 +212,8 @@ export const ProductsScreen: React.FC = () => {
           </button>
         }
       />
+
+      <LiveCounterStrip />
 
       {/* Search + Alert filter */}
       <div className="space-y-2.5">
